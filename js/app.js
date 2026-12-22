@@ -151,6 +151,9 @@ const state = {
   isPointerDown: false,
   isTimelineScrubbing: false,
   lastTracking: null,
+  displayTracking: null,
+  lastRenderTs: performance.now(),
+  cameraLastDetectSeq: -1,
   lastTimeRendered: -1,
   lastDetectTime: -1,
   rawFrameTime: -1,
@@ -1484,7 +1487,7 @@ function bindEvents() {
   });
 }
 
-// Adaptive throttled detection loop
+// Adaptive throttled detection loop (decoupled from 60 FPS renderLoop so main thread never stalls)
 function scheduleDetectionLoop() {
   const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
   const delayMs = Math.max(16, Math.round(state.adaptiveIntervalMs || preset.intervalMs));
@@ -1494,7 +1497,89 @@ function scheduleDetectionLoop() {
   }, delayMs);
 }
 
-function runDetectionStep(preset) {
+function lerpPt(cur, dst, a) {
+  if (!dst) return null;
+  if (!cur) return { x: dst.x, y: dst.y, z: dst.z || 0 };
+  cur.x += (dst.x - cur.x) * a;
+  cur.y += (dst.y - cur.y) * a;
+  cur.z = (cur.z || 0) + ((dst.z || 0) - (cur.z || 0)) * a;
+  return cur;
+}
+
+function lerpPtList(curList, dstList, a) {
+  if (!dstList || dstList.length === 0) return null;
+  if (!curList || curList.length !== dstList.length) {
+    return dstList.map((p) => ({ x: p.x, y: p.y, z: p.z || 0 }));
+  }
+  for (let i = 0; i < dstList.length; i++) {
+    const c = curList[i];
+    const d = dstList[i];
+    c.x += (d.x - c.x) * a;
+    c.y += (d.y - c.y) * a;
+  }
+  return curList;
+}
+
+function smoothDisplayTracking(src, dtSec, snap = false) {
+  if (!src) {
+    state.displayTracking = null;
+    return null;
+  }
+  if (snap || !state.displayTracking || state.displayTracking.engine !== src.engine) {
+    state.displayTracking = {
+      ...src,
+      eye: src.eye ? { ...src.eye } : null,
+      leftEye: src.leftEye ? { ...src.leftEye } : null,
+      rightEye: src.rightEye ? { ...src.rightEye } : null,
+      target: src.target ? { ...src.target } : null,
+      pose: src.pose ? { ...src.pose } : null,
+      landmarks: src.landmarks ? src.landmarks.map((p) => ({ ...p })) : null,
+      faceContour: src.faceContour ? src.faceContour.map((p) => ({ ...p })) : null,
+      leftEyelid: src.leftEyelid ? src.leftEyelid.map((p) => ({ ...p })) : null,
+      rightEyelid: src.rightEyelid ? src.rightEyelid.map((p) => ({ ...p })) : null,
+    };
+    return state.displayTracking;
+  }
+  // Frame-rate-independent fast exponential glide for silky 60 FPS overlay motion
+  const alpha = Math.min(1, 1 - Math.exp(-32 * Math.max(0.004, Math.min(0.1, dtSec))));
+  const d = state.displayTracking;
+  d.eye = lerpPt(d.eye, src.eye, alpha);
+  d.leftEye = lerpPt(d.leftEye, src.leftEye, alpha);
+  d.rightEye = lerpPt(d.rightEye, src.rightEye, alpha);
+  d.target = lerpPt(d.target, src.target, alpha);
+  d.dx = (d.dx ?? 0) + ((src.dx ?? 0) - (d.dx ?? 0)) * alpha;
+  d.dy = (d.dy ?? 0) + ((src.dy ?? 0) - (d.dy ?? 0)) * alpha;
+  if (src.pose) {
+    if (!d.pose) d.pose = { ...src.pose };
+    else {
+      d.pose.yaw += (src.pose.yaw - d.pose.yaw) * alpha;
+      d.pose.pitch += (src.pose.pitch - d.pose.pitch) * alpha;
+      d.pose.roll += (src.pose.roll - d.pose.roll) * alpha;
+    }
+  } else {
+    d.pose = null;
+  }
+  d.landmarks = lerpPtList(d.landmarks, src.landmarks, alpha);
+  d.faceContour = lerpPtList(d.faceContour, src.faceContour, alpha);
+  d.leftEyelid = lerpPtList(d.leftEyelid, src.leftEyelid, alpha);
+  d.rightEyelid = lerpPtList(d.rightEyelid, src.rightEyelid, alpha);
+  d.faceLandmarks468 = src.faceLandmarks468;
+  d.faceLandmarksCount = src.faceLandmarksCount;
+  d.faceAspect = src.faceAspect;
+  d.earLeft = src.earLeft;
+  d.earRight = src.earRight;
+  d.ear = src.ear;
+  d.isBlink = src.isBlink;
+  d.fixationState = src.fixationState;
+  d.fixationStability = src.fixationStability;
+  d.confidence = src.confidence;
+  d.latencyMs = src.latencyMs;
+  d.rawDX = src.rawDX;
+  d.rawDY = src.rawDY;
+  return d;
+}
+
+function runDetectionStep(preset, forceDetect = false) {
   if (state.isCameraRecording) return;
   if (!state.hasMedia || state.trackingMode !== 'auto') return;
   if (tracker.isDetecting) return;
@@ -1505,8 +1590,7 @@ function runDetectionStep(preset) {
   if (!w || !h) return;
 
   const frameTime = state.rawFrameTime;
-  const paused = isPaused();
-  if (paused && Math.abs(frameTime - state.lastDetectTime) < 0.002 && state.lastDetectTime >= 0) {
+  if (!forceDetect && Math.abs(frameTime - state.lastDetectTime) < 0.001 && state.lastDetectTime >= 0) {
     return;
   }
 
@@ -1578,9 +1662,11 @@ function runDetectionStep(preset) {
   }
 }
 
-// Display-rate render loop
+// Display-rate render loop (always runs smoothly at 60 FPS)
 function renderLoop() {
   const now = performance.now();
+  const dtSec = Math.max(0.004, Math.min(0.1, (now - (state.lastRenderTs || now)) / 1000));
+  state.lastRenderTs = now;
   state.fpsFrames++;
   if (now - state.fpsLastTs >= 700) {
     const fps = (state.fpsFrames * 1000) / (now - state.fpsLastTs);
@@ -1625,12 +1711,13 @@ function renderLoop() {
     const camMode = state.cameraCaptureMode || 'clean';
     if (camMode === 'overlay' || camMode === '3d') {
       const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
-      // Frame-locked sync: detect immediately when a new camera frame arrives (respecting gentle min floor)
-      const camMinInterval = Math.max(10, Math.min(state.adaptiveIntervalMs || preset.intervalMs, 28));
-      const dueForDetect = camFrameChanged
-        ? now - state.cameraLastDetectTs >= camMinInterval
-        : now - state.cameraLastDetectTs >= (state.adaptiveIntervalMs || preset.intervalMs);
-      if (dueForDetect && !tracker.isDetecting) {
+      // Strictly respect adaptiveIntervalMs and skip duplicate frames so camera stays buttery smooth
+      const interval = Math.max(16, state.adaptiveIntervalMs || preset.intervalMs);
+      if (
+        state.cameraFrameSeq !== state.cameraLastDetectSeq &&
+        now - state.cameraLastDetectTs >= interval &&
+        !tracker.isDetecting
+      ) {
         const res = tracker.detect(rawFrameCanvas, cw, ch, {
           analysisRes: preset.analysisRes,
           seedEye: state.manualEye,
@@ -1639,10 +1726,20 @@ function renderLoop() {
           updateAdaptiveDetection(res.latencyMs, preset);
           state.lastTracking = res;
           state.cameraLastDetectTs = now;
+          state.cameraLastDetectSeq = state.cameraFrameSeq;
+          state.trackFrames++;
+          if (now - state.trackFpsLastTs >= 700) {
+            const tfps = (state.trackFrames * 1000) / (now - state.trackFpsLastTs);
+            state.lastTrackFpsStr = `${tfps.toFixed(0)} fps`;
+            el.metaTrackFps.textContent = state.lastTrackFpsStr;
+            el.statusFps.textContent = state.lastTrackFpsStr;
+            state.trackFrames = 0;
+            state.trackFpsLastTs = now;
+          }
         }
       }
 
-      const tracking = state.lastTracking;
+      const tracking = smoothDisplayTracking(state.lastTracking, dtSec, false);
       if (tracking) {
         resolveAnnotationsForFrame(state.annotations, tracking.faceLandmarks468);
         if (tracking.target && Number.isFinite(tracking.target.x) && Number.isFinite(tracking.target.y)) {
@@ -1779,17 +1876,15 @@ function renderLoop() {
         state.forceRender = false;
         syncTimelineUI(el, curTime, dur);
 
-        // Synchronous frame-locked detection so the gaze vector always matches the frame currently drawn
-        if (state.trackingMode === 'auto' && needNewFrame && !tracker.isDetecting) {
+        // Only run immediate synchronous detect on explicit seek/load; playback uses decoupled adaptive loop
+        if (state.trackingMode === 'auto' && wasFrameSync && !tracker.isDetecting) {
           const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
-          const minSyncGap = Math.max(10, Math.min(state.adaptiveIntervalMs || preset.intervalMs, 30));
-          if (wasFrameSync || now - (state.cameraLastDetectTs || 0) >= minSyncGap) {
-            runDetectionStep(preset);
-            state.cameraLastDetectTs = now;
-          }
+          runDetectionStep(preset, true);
         }
 
-        let tracking = state.lastTracking;
+        let tracking = state.trackingMode === 'auto'
+          ? smoothDisplayTracking(state.lastTracking, dtSec, wasFrameSync)
+          : state.lastTracking;
         let engineBadge = '—';
 
         if (state.trackingMode === 'auto') {

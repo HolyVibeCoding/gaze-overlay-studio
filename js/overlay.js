@@ -309,9 +309,14 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
       grad.addColorStop(0.58, 'rgba(230, 246, 250, 0.94)');
       grad.addColorStop(1, 'rgba(245, 158, 11, 0.98)');
 
+      // Fast outer glow stroke (avoids slow CPU shadowBlur)
       if (glow > 0) {
-        ctx.shadowColor = hexToRgba(colVec, 0.72);
-        ctx.shadowBlur = 12 * glow * unit;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = hexToRgba(colVec, Math.min(0.32, 0.28 * glow));
+        ctx.lineWidth = Math.max(4.5, (5.5 + 4.0 * glow) * unit * lwScale);
+        ctx.stroke();
       }
 
       ctx.beginPath();
@@ -325,7 +330,6 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
       const mx = sx + (ex - sx) * 0.58;
       const my = sy + (ey - sy) * 0.58;
       const chevSize = 6.5 * unit;
-      ctx.shadowBlur = 0;
       ctx.beginPath();
       ctx.moveTo(mx - Math.cos(angle - 0.52) * chevSize, my - Math.sin(angle - 0.52) * chevSize);
       ctx.lineTo(mx + Math.cos(angle) * (chevSize * 0.58), my + Math.sin(angle) * (chevSize * 0.58));
@@ -470,19 +474,20 @@ function drawMidpointOrigin(ctx, x, y, unit, lwScale, glow, accent) {
   const s = 6.5 * unit;
   ctx.save();
   ctx.translate(x, y);
-  if (glow > 0) {
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 10 * glow * unit;
-  }
-  ctx.fillStyle = accent;
-  ctx.strokeStyle = COLOR_CORE;
-  ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
   ctx.beginPath();
   ctx.moveTo(0, -s);
   ctx.lineTo(s, 0);
   ctx.lineTo(0, s);
   ctx.lineTo(-s, 0);
   ctx.closePath();
+  if (glow > 0) {
+    ctx.strokeStyle = hexToRgba(accent, Math.min(0.32, 0.28 * glow));
+    ctx.lineWidth = Math.max(3.5, (4.0 + 3.0 * glow) * unit * lwScale);
+    ctx.stroke();
+  }
+  ctx.fillStyle = accent;
+  ctx.strokeStyle = COLOR_CORE;
+  ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
   ctx.fill();
   ctx.stroke();
   ctx.restore();
@@ -504,8 +509,15 @@ function drawEyeReticle(ctx, x, y, unit, lwScale, glow, accent) {
   ctx.stroke();
 
   if (glow > 0) {
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 12 * glow * unit;
+    ctx.strokeStyle = hexToRgba(accent, Math.min(0.3, 0.26 * glow));
+    ctx.lineWidth = Math.max(4.0, (4.5 + 3.5 * glow) * unit * lwScale);
+    for (let i = 0; i < 4; i++) {
+      const start = i * (Math.PI / 2) + 0.28;
+      const end = (i + 1) * (Math.PI / 2) - 0.28;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, start, end);
+      ctx.stroke();
+    }
   }
 
   ctx.strokeStyle = accent;
@@ -518,7 +530,6 @@ function drawEyeReticle(ctx, x, y, unit, lwScale, glow, accent) {
     ctx.stroke();
   }
 
-  ctx.shadowBlur = 0;
   ctx.strokeStyle = 'rgba(230, 246, 250, 0.65)';
   ctx.lineWidth = Math.max(0.9, 1.0 * unit * lwScale);
   ctx.beginPath();
@@ -556,8 +567,11 @@ function drawTargetReticle(ctx, x, y, unit, lwScale, glow) {
   ctx.stroke();
 
   if (glow > 0) {
-    ctx.shadowColor = COLOR_TARGET;
-    ctx.shadowBlur = 10 * glow * unit;
+    ctx.strokeStyle = hexToRgba(COLOR_TARGET, Math.min(0.3, 0.26 * glow));
+    ctx.lineWidth = Math.max(4.0, (4.5 + 3.2 * glow) * unit * lwScale);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   ctx.strokeStyle = COLOR_TARGET;
@@ -566,7 +580,6 @@ function drawTargetReticle(ctx, x, y, unit, lwScale, glow) {
   ctx.arc(0, 0, r, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.shadowBlur = 0;
   ctx.strokeStyle = COLOR_CORE;
   ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
   for (let i = 0; i < 4; i++) {

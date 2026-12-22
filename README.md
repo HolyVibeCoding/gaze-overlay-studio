@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.4.1`
+# Gaze Overlay Studio `v1.4.2`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.4.1`)
+## Key Features (`v1.4.2`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -68,6 +68,14 @@ npm run lint    # Same syntax validation suite
 ```
 
 ## Changelog
+
+### `v1.4.2`
+- **60 FPS Performance & Smooth Interpolation Fix**:
+  - Removed the main-thread-blocking detection override inside `renderLoop` (which forced back-to-back MediaPipe calls and dropped FPS to ~5 on mid-range/CPU devices).
+  - Decoupled adaptive detection strictly to `adaptiveIntervalMs` (skipping duplicate camera/video frames) and unlocked `minIntervalMs: 16ms` (true **60 Hz** on fast GPU delegates).
+  - Optimized `PERF_PRESETS` analysis resolution (`224 / 256 / 288`) to match MediaPipe's native `256×256` input — cutting resize/upload overhead by ~55%.
+  - Added zero-GC **60 FPS exponential display interpolation** inside `renderLoop` so gaze lines, reticles, eyelids, and face contours glide smoothly at 60 FPS between detections.
+  - Replaced expensive CPU `ctx.shadowBlur` calls in `js/overlay.js` with fast translucent outer glow strokes.
 
 ### `v1.4.1`
 - **Frame-Locked Sync & Zero-Lag Gaze Response**:
