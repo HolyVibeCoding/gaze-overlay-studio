@@ -2,7 +2,7 @@
 // Maintains a bounded ring buffer of telemetry snapshots & system/error events,
 // supports Pause/Resume, Clear, Copy to clipboard, and Export JSON/TXT.
 
-import { triggerDownload } from './exporter.js?v=1.3.0';
+import { triggerDownload } from './exporter.js';
 
 export class DebugConsole {
   constructor(listEl, maxEntries = 180) {

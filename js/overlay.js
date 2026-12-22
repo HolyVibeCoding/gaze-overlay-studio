@@ -19,6 +19,118 @@ function hexToRgba(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// Lightweight zero-allocation tactical gaze heatmap accumulator (96x54 grid)
+export class GazeHeatmap {
+  constructor(gridW = 96, gridH = 54) {
+    this.gw = gridW;
+    this.gh = gridH;
+    this.grid = new Float32Array(gridW * gridH);
+    this.maxVal = 0.001;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = gridW;
+    this.canvas.height = gridH;
+    this.ctx = this.canvas.getContext('2d');
+    this.imgData = this.ctx.createImageData(gridW, gridH);
+    this.dirty = false;
+    this.lastAddTs = 0;
+
+    // Precompute 256-entry thermal RGBA LUT (transparent -> cyan -> emerald -> yellow -> amber -> crimson)
+    this.lut = new Uint8ClampedArray(256 * 4);
+    const stops = [
+      [0.0, 0, 0, 0, 0],
+      [0.14, 14, 116, 144, 72],
+      [0.34, 34, 211, 238, 130],
+      [0.54, 16, 185, 129, 170],
+      [0.74, 250, 204, 21, 205],
+      [0.9, 245, 158, 11, 228],
+      [1.0, 239, 68, 68, 245],
+    ];
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let a = stops[0];
+      let b = stops[stops.length - 1];
+      for (let s = 0; s < stops.length - 1; s++) {
+        if (t >= stops[s][0] && t <= stops[s + 1][0]) {
+          a = stops[s];
+          b = stops[s + 1];
+          break;
+        }
+      }
+      const span = Math.max(1e-5, b[0] - a[0]);
+      const u = (t - a[0]) / span;
+      const o = i * 4;
+      this.lut[o] = Math.round(a[1] + (b[1] - a[1]) * u);
+      this.lut[o + 1] = Math.round(a[2] + (b[2] - a[2]) * u);
+      this.lut[o + 2] = Math.round(a[3] + (b[3] - a[3]) * u);
+      this.lut[o + 3] = Math.round(a[4] + (b[4] - a[4]) * u);
+    }
+  }
+
+  addSample(nx, ny, weight = 1.0) {
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+    const now = performance.now();
+    if (now - this.lastAddTs < 24) return;
+    this.lastAddTs = now;
+
+    const cx = nx * (this.gw - 1);
+    const cy = ny * (this.gh - 1);
+    const radius = 5;
+    const sigma2 = 2 * 2.4 * 2.4;
+    const x0 = Math.max(0, Math.floor(cx - radius));
+    const x1 = Math.min(this.gw - 1, Math.ceil(cx + radius));
+    const y0 = Math.max(0, Math.floor(cy - radius));
+    const y1 = Math.min(this.gh - 1, Math.ceil(cy + radius));
+
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const row = y * this.gw;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > radius * radius) continue;
+        const v = this.grid[row + x] + weight * Math.exp(-d2 / sigma2);
+        this.grid[row + x] = v;
+        if (v > this.maxVal) this.maxVal = v;
+      }
+    }
+    this.dirty = true;
+  }
+
+  clear() {
+    this.grid.fill(0);
+    this.maxVal = 0.001;
+    this.dirty = true;
+    this.ctx.clearRect(0, 0, this.gw, this.gh);
+  }
+
+  _rebuild() {
+    if (!this.dirty) return;
+    this.dirty = false;
+    const data = this.imgData.data;
+    const invMax = 1 / Math.max(0.5, this.maxVal);
+    for (let i = 0; i < this.grid.length; i++) {
+      const norm = Math.min(1, Math.pow(this.grid[i] * invMax, 0.72));
+      const li = Math.round(norm * 255) * 4;
+      const o = i * 4;
+      data[o] = this.lut[li];
+      data[o + 1] = this.lut[li + 1];
+      data[o + 2] = this.lut[li + 2];
+      data[o + 3] = this.lut[li + 3];
+    }
+    this.ctx.putImageData(this.imgData, 0, 0);
+  }
+
+  draw(ctx, width, height, opacity = 0.58) {
+    if (this.maxVal <= 0.01) return;
+    this._rebuild();
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.1, Math.min(0.9, opacity));
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.canvas, 0, 0, width, height);
+    ctx.restore();
+  }
+}
+
 export function drawGazeOverlay(ctx, width, height, state, opts) {
   const {
     eye,
@@ -52,6 +164,8 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
     colorVector = null,
     annotations = null,
     pendingLinePointId = null,
+    showHeatmap = false,
+    heatmap = null,
   } = opts;
 
   const accent = accentHex || DEFAULT_ACCENT;
@@ -67,6 +181,11 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
 
   ctx.save();
   ctx.globalAlpha = alpha;
+
+  // Layer: Gaze Heatmap (composited underneath crisp tactical reticles & vectors)
+  if (showHeatmap && heatmap) {
+    heatmap.draw(ctx, width, height, 0.62);
+  }
 
   // Tactical viewport corner brackets
   drawCornerBrackets(ctx, width, height, unit, lwScale, accent);
@@ -462,7 +581,17 @@ function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, p
 
   const ptMap = new Map();
   for (const pt of points) {
-    ptMap.set(pt.id, { x: pt.x * w, y: pt.y * h, label: pt.label || `P${pt.id}` });
+    ptMap.set(pt.id, {
+      x: pt.x * w,
+      y: pt.y * h,
+      label: pt.label || `P${pt.id}`,
+      anchored: Number.isInteger(pt.anchorIdx) && pt.anchorIdx >= 0,
+      has3d: Number.isFinite(pt.x3) && Number.isFinite(pt.y3) && Number.isFinite(pt.z3),
+      x3: pt.x3,
+      y3: pt.y3,
+      z3: pt.z3,
+      cmScale: pt.cmScale || 0,
+    });
   }
 
   ctx.save();
@@ -494,14 +623,28 @@ function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, p
     if (dist > 28 * unit) {
       const mx = (a.x + b.x) * 0.5;
       const my = (a.y + b.y) * 0.5;
-      const deg = ((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI).toFixed(0);
-      const tag = `${Math.round(dist)}px · ${deg}°`;
+      let tag;
+      if (Number.isFinite(ln.dist3dCm) && Number.isFinite(ln.angle3dDeg)) {
+        tag = `${ln.dist3dCm.toFixed(1)}cm · 3D ${ln.angle3dDeg.toFixed(0)}°`;
+      } else if (a.has3d && b.has3d) {
+        const dx3 = b.x3 - a.x3;
+        const dy3 = b.y3 - a.y3;
+        const dz3 = b.z3 - a.z3;
+        const d3 = Math.hypot(dx3, dy3, dz3);
+        const horiz = Math.max(1e-5, Math.hypot(dx3, dz3));
+        const elev = (Math.atan2(dy3, horiz) * 180) / Math.PI;
+        const cm = (a.cmScale || b.cmScale || 9.8) * d3;
+        tag = `${cm.toFixed(1)}cm · ${elev.toFixed(0)}°`;
+      } else {
+        const deg = ((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI).toFixed(0);
+        tag = `${Math.round(dist)}px · ${deg}°`;
+      }
       const tw = ctx.measureText(tag).width;
       const padX = 4 * unit;
       const boxH = fontSize + 4 * unit;
-      ctx.fillStyle = 'rgba(5, 13, 20, 0.85)';
+      ctx.fillStyle = 'rgba(5, 13, 20, 0.88)';
       ctx.fillRect(mx - tw / 2 - padX, my - boxH / 2, tw + padX * 2, boxH);
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.6)';
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.65)';
       ctx.lineWidth = 1;
       ctx.strokeRect(mx - tw / 2 - padX, my - boxH / 2, tw + padX * 2, boxH);
       ctx.fillStyle = '#fef08a';
@@ -521,6 +664,13 @@ function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, p
       ctx.lineWidth = Math.max(1.2, 1.5 * unit);
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 5 * unit, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (p.anchored) {
+      // Subtle cyan lock ring indicates point is anchored to a 468-landmark vertex
+      ctx.strokeStyle = hexToRgba(DEFAULT_ACCENT, 0.78);
+      ctx.lineWidth = Math.max(1.0, 1.2 * unit);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 2.8 * unit, 0, Math.PI * 2);
       ctx.stroke();
     }
 

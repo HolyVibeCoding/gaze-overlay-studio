@@ -11,6 +11,36 @@ const MP_VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10
 const MP_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
+// MediaPipe/TFLite WASM writes harmless INFO logs (e.g. XNNPACK delegate init)
+// to stderr, which Emscripten forwards to console.error. Reroute those exact
+// informational lines to console.info while preserving all real errors.
+const MP_HARMLESS_INFO_RE = /^\s*(?:INFO:\s*Created TensorFlow Lite|INFO:\s|I\d{4}\s\d{2}:\d{2}:\d{2})/;
+let _mpQuietDepth = 0;
+let _origConsoleError = null;
+
+function _enterQuietMpInfo() {
+  if (_mpQuietDepth === 0) {
+    _origConsoleError = console.error;
+    console.error = (...args) => {
+      const first = typeof args[0] === 'string' ? args[0] : '';
+      if (MP_HARMLESS_INFO_RE.test(first)) {
+        console.info(...args);
+        return;
+      }
+      _origConsoleError.apply(console, args);
+    };
+  }
+  _mpQuietDepth++;
+}
+
+function _exitQuietMpInfo() {
+  _mpQuietDepth = Math.max(0, _mpQuietDepth - 1);
+  if (_mpQuietDepth === 0 && _origConsoleError) {
+    console.error = _origConsoleError;
+    _origConsoleError = null;
+  }
+}
+
 // MediaPipe 478-point face mesh indices (bone-anchored corners + iris centers)
 const LEFT_IRIS_CENTER = 473;
 const RIGHT_IRIS_CENTER = 468;
@@ -261,6 +291,10 @@ export class AutoGazeTracker {
 
     this.lastResult = null;
     this.lastDetectMs = 0;
+
+    // Reused zero-GC buffer for all 468 canonical 3D face mesh landmarks (x, y, z interleaved)
+    this.landmarks468Buf = new Float32Array(468 * 3);
+    this.landmarks468Valid = false;
   }
 
   _resetFilters() {
@@ -438,6 +472,7 @@ export class AutoGazeTracker {
     this.lastRawDY = 0;
     this.hasRawSample = false;
     this.lastResult = null;
+    this.landmarks468Valid = false;
     this.consecutiveNoFace = 0;
     this.opticalFlow.reset();
   }
@@ -469,35 +504,40 @@ export class AutoGazeTracker {
       const { FilesetResolver, FaceLandmarker } = visionModule;
       const fileset = await FilesetResolver.forVisionTasks(`${MP_VISION_CDN}/wasm`);
 
+      _enterQuietMpInfo();
       try {
-        this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: MP_MODEL_URL,
-            delegate: 'GPU',
-          },
-          outputFaceBlendshapes: false,
-          runningMode: 'VIDEO',
-          numFaces: 1,
-        });
-        this.delegateUsed = 'GPU (WebGL)';
-        this.mpStatus = 'ready';
-        onStatus?.('ready', 'MediaPipe FaceLandmarker ready (GPU/WebGL delegate).');
-        return true;
-      } catch {
-        this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: MP_MODEL_URL,
-            delegate: 'CPU',
-          },
-          outputFaceBlendshapes: false,
-          runningMode: 'VIDEO',
-          numFaces: 1,
-        });
-        this.delegateUsed = 'CPU (WASM)';
-        this.mpStatus = 'ready';
-        this.lastError = '';
-        onStatus?.('ready', 'MediaPipe FaceLandmarker ready (CPU/WASM fallback).');
-        return true;
+        try {
+          this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath: MP_MODEL_URL,
+              delegate: 'GPU',
+            },
+            outputFaceBlendshapes: false,
+            runningMode: 'VIDEO',
+            numFaces: 1,
+          });
+          this.delegateUsed = 'GPU (WebGL)';
+          this.mpStatus = 'ready';
+          onStatus?.('ready', 'MediaPipe FaceLandmarker ready (GPU/WebGL delegate).');
+          return true;
+        } catch {
+          this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath: MP_MODEL_URL,
+              delegate: 'CPU',
+            },
+            outputFaceBlendshapes: false,
+            runningMode: 'VIDEO',
+            numFaces: 1,
+          });
+          this.delegateUsed = 'CPU (WASM)';
+          this.mpStatus = 'ready';
+          this.lastError = '';
+          onStatus?.('ready', 'MediaPipe FaceLandmarker ready (CPU/WASM fallback).');
+          return true;
+        }
+      } finally {
+        _exitQuietMpInfo();
       }
     } catch (err) {
       this.mpStatus = 'unavailable';
@@ -664,7 +704,13 @@ export class AutoGazeTracker {
         this.lastTimestampMs = ts;
 
         try {
-          const res = this.landmarker.detectForVideo(this.analysisCanvas, ts);
+          let res;
+          _enterQuietMpInfo();
+          try {
+            res = this.landmarker.detectForVideo(this.analysisCanvas, ts);
+          } finally {
+            _exitQuietMpInfo();
+          }
           const lm = res?.faceLandmarks?.[0];
           this.consecutiveErrors = 0;
 
@@ -731,6 +777,17 @@ export class AutoGazeTracker {
               const leftEyelid = LEFT_EYE_CONTOUR.map((idx) => ({ x: lm[idx].x, y: lm[idx].y }));
               const rightEyelid = RIGHT_EYE_CONTOUR.map((idx) => ({ x: lm[idx].x, y: lm[idx].y }));
 
+              // Copy all 468 canonical 3D face landmarks into the reused Float32Array (zero GC)
+              const lm468 = this.landmarks468Buf;
+              for (let i = 0; i < 468; i++) {
+                const p = lm[i];
+                const o = i * 3;
+                lm468[o] = p.x;
+                lm468[o + 1] = p.y;
+                lm468[o + 2] = p.z || 0;
+              }
+              this.landmarks468Valid = true;
+
               const detectMs = performance.now() - t0;
               this.lastResult = {
                 eye: origin,
@@ -742,6 +799,9 @@ export class AutoGazeTracker {
                 rawDX,
                 rawDY,
                 landmarks: subtleLandmarks,
+                faceLandmarks468: lm468,
+                faceLandmarksCount: 468,
+                faceAspect: sourceWidth / Math.max(1, sourceHeight),
                 faceContour,
                 leftEyelid,
                 rightEyelid,
@@ -784,6 +844,7 @@ export class AutoGazeTracker {
           pitch: clampRange(-proj.dy * 26, -35, 35),
           roll: 0,
         };
+        this.landmarks468Valid = false;
         this.lastResult = {
           eye: { x: ofRes.origin.x, y: ofRes.origin.y, z: 0 },
           leftEye: null,
@@ -794,6 +855,9 @@ export class AutoGazeTracker {
           rawDX: ofRes.rawDX,
           rawDY: ofRes.rawDY,
           landmarks: null,
+          faceLandmarks468: null,
+          faceLandmarksCount: 0,
+          faceAspect: sourceWidth / Math.max(1, sourceHeight),
           faceContour: null,
           leftEyelid: null,
           rightEyelid: null,

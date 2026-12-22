@@ -1,7 +1,9 @@
 // Single source of truth for Gaze Overlay Studio v1.2.0 branding, presets, and defaults.
 // Pure static module — relative paths only, no host or filesystem assumptions.
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION =
+  (typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string' && window.__APP_VERSION__) ||
+  '1.4.0';
 
 export const APP_CONFIG = Object.freeze({
   name: 'Gaze Overlay Studio',
@@ -9,6 +11,7 @@ export const APP_CONFIG = Object.freeze({
   repoUrl: 'https://github.com/HolyVibeCoding/gaze-overlay-studio',
   repoLabel: 'HolyVibeCoding/gaze-overlay-studio',
   storageKey: 'gaze-overlay-studio:settings:v4',
+  annotationsStorageKey: 'gaze-overlay-studio:annotations:v1',
   legacyStorageKeys: [
     'gaze-overlay-studio:settings:v3',
     'gaze-overlay-studio:settings:v2',
@@ -140,9 +143,9 @@ export function getAccentPreset(id, customHex = '#22d3ee') {
 }
 
 export const PERF_PRESETS = Object.freeze({
-  low: { analysisRes: 256, intervalMs: 95, labelKey: 'perfShortLow' },
-  balanced: { analysisRes: 320, intervalMs: 50, labelKey: 'perfShortBalanced' },
-  high: { analysisRes: 480, intervalMs: 28, labelKey: 'perfShortHigh' },
+  low: { analysisRes: 256, intervalMs: 95, minIntervalMs: 75, maxIntervalMs: 180, targetBudgetMs: 28, labelKey: 'perfShortLow' },
+  balanced: { analysisRes: 320, intervalMs: 50, minIntervalMs: 36, maxIntervalMs: 120, targetBudgetMs: 20, labelKey: 'perfShortBalanced' },
+  high: { analysisRes: 480, intervalMs: 28, minIntervalMs: 18, maxIntervalMs: 75, targetBudgetMs: 14, labelKey: 'perfShortHigh' },
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -174,6 +177,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showFaceMesh: false,
   showEyelids: true,
   showIpAxis: true,
+  showHeatmap: false,
   // Per-element colors & styling
   lineThickness: 1.8,
   pointSize: 3.0,
@@ -186,6 +190,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   captureAudio: false,
   autoLoadRecording: true,
   recordSource: 'composite', // 'composite' | 'camera'
+  cameraResolution: '720p', // '720p' | '1080p'
+  cameraCaptureMode: 'clean', // 'clean' | 'overlay' | '3d'
+  cameraFacing: 'user', // 'user' | 'environment'
   glow: 0.65,
   reticleScale: 1.0,
   eyeZoom: 3.0,

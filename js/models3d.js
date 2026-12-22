@@ -1,11 +1,24 @@
-// Zero-dependency realistic image-textured 3D widgets for GitHub Pages & mobile compatibility.
-// 1. Face3DRenderer — UV-mapped 3D relief face mesh textured directly from the live video frame,
-//    with Lambertian depth shading, wireframe toggle, head pose (yaw/pitch/roll), gaze ray,
-//    and projected custom face annotation points & lines.
-// 2. Eye3DRenderer  — realistic 3D eyeball sphere textured directly from the live eye crop,
-//    with shaded sclera, limbal ring, curved iris/pupil projection, specular catchlight,
-//    skin-toned blinking eyelids (EAR-driven), and 3D gaze vector ray.
-// Both support mouse/touch orbit drag, pinch zoom, wheel zoom, and Reset View.
+// Three.js WebGL Real 3D Face Mesh Renderer (local vendor bundle, zero CDN)
+// with automatic Canvas 2D fallback on missing WebGL or webglcontextlost.
+//
+// 1. Face3DRenderer — Uses official MediaPipe 468-vertex canonical topology
+//    (898 triangles) with real-time 468 3D landmarks from js/tracker.js, live UV
+//    video frame texture, and TEXTURE / CLAY / WIRE / POINTS view modes.
+// 2. Eye3DRenderer  — Realistic 3D eyeball sphere textured from the live eye crop
+//    with shaded sclera, limbal ring, curved iris/pupil, catchlights, EAR eyelids,
+//    and 3D gaze vector ray.
+
+import * as THREE from './vendor/three.module.js';
+import { OrbitControls } from './vendor/OrbitControls.js';
+import { RoomEnvironment } from './vendor/RoomEnvironment.js';
+import {
+  CANONICAL_VERTEX_COUNT,
+  CANONICAL_VERTICES,
+  CANONICAL_UVS,
+  TRIANGULATION,
+} from './vendor/faceTriangulation.js';
+
+export const FACE_3D_MODES = Object.freeze(['texture', 'clay', 'wire', 'points']);
 
 function degToRad(d) {
   return (d * Math.PI) / 180;
@@ -13,6 +26,142 @@ function degToRad(d) {
 
 function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v));
+}
+
+function detectSoftwareWebGL() {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return { supported: false, isSoftware: true };
+    let rendererStr = '';
+    try {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      rendererStr = String(gl.getParameter(param) || '');
+    } catch {
+      rendererStr = '';
+    }
+    try {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch {}
+    const isSoftware = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
+    return { supported: true, isSoftware };
+  } catch {
+    return { supported: false, isSoftware: true };
+  }
+}
+
+// Build unique edge pairs once from canonical TRIANGULATION for fast shared-attribute wireframe
+function buildUniqueEdgeIndices(triIndices) {
+  const seen = new Set();
+  const edges = [];
+  for (let i = 0; i < triIndices.length; i += 3) {
+    const a = triIndices[i];
+    const b = triIndices[i + 1];
+    const c = triIndices[i + 2];
+    const pairs = [
+      [a, b],
+      [b, c],
+      [c, a],
+    ];
+    for (let p = 0; p < 3; p++) {
+      const u = pairs[p][0];
+      const v = pairs[p][1];
+      const lo = u < v ? u : v;
+      const hi = u < v ? v : u;
+      const key = (lo << 10) | hi;
+      if (!seen.has(key)) {
+        seen.add(key);
+        edges.push(lo, hi);
+      }
+    }
+  }
+  return new Uint16Array(edges);
+}
+
+const CANONICAL_EDGE_INDICES = buildUniqueEdgeIndices(TRIANGULATION);
+
+// Create crisp circular sprite texture for POINTS mode
+function createPointSpriteTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.92)');
+  g.addColorStop(0.8, 'rgba(255,255,255,0.25)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Compute face crop rect in source pixels from tracking data (tight square around face)
+function computeFaceCropRect(srcW, srcH, tracking) {
+  let cx = srcW * 0.5;
+  let cy = srcH * 0.44;
+  let size = Math.min(srcW, srcH) * 0.54;
+
+  const lm468 = tracking?.faceLandmarks468;
+  if (lm468 && lm468.length >= 468 * 3) {
+    let minX = 1;
+    let maxX = 0;
+    let minY = 1;
+    let maxY = 0;
+    for (let i = 0; i < 468; i++) {
+      const lx = lm468[i * 3];
+      const ly = lm468[i * 3 + 1];
+      if (lx < minX) minX = lx;
+      if (lx > maxX) maxX = lx;
+      if (ly < minY) minY = ly;
+      if (ly > maxY) maxY = ly;
+    }
+    const bw = (maxX - minX) * srcW;
+    const bh = (maxY - minY) * srcH;
+    if (bw > 16 && bh > 16) {
+      cx = ((minX + maxX) * 0.5) * srcW;
+      cy = ((minY + maxY) * 0.5) * srcH;
+      size = Math.max(bw, bh) * 1.18;
+    }
+  } else if (tracking?.faceContour && tracking.faceContour.length >= 6) {
+    let minX = 1, maxX = 0, minY = 1, maxY = 0;
+    for (const p of tracking.faceContour) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const bw = (maxX - minX) * srcW;
+    const bh = (maxY - minY) * srcH;
+    if (bw > 24 && bh > 24) {
+      cx = ((minX + maxX) * 0.5) * srcW;
+      cy = ((minY + maxY) * 0.5) * srcH;
+      size = Math.max(bw, bh) * 1.18;
+    }
+  } else if (tracking?.leftEye && tracking?.rightEye) {
+    const lx = tracking.leftEye.x * srcW;
+    const ly = tracking.leftEye.y * srcH;
+    const rx = tracking.rightEye.x * srcW;
+    const ry = tracking.rightEye.y * srcH;
+    const ipd = Math.hypot(rx - lx, ry - ly);
+    if (ipd > 10) {
+      cx = (lx + rx) * 0.5;
+      cy = (ly + ry) * 0.5 + ipd * 0.28;
+      size = ipd * 3.1;
+    }
+  } else if (tracking?.eye) {
+    cx = tracking.eye.x * srcW;
+    cy = tracking.eye.y * srcH + Math.min(srcW, srcH) * 0.06;
+    size = Math.min(srcW, srcH) * 0.48;
+  }
+
+  size = clamp(size, 64, Math.min(srcW, srcH));
+  const sx = clamp(cx - size * 0.5, 0, Math.max(0, srcW - size));
+  const sy = clamp(cy - size * 0.5, 0, Math.max(0, srcH - size));
+  return { sx, sy, sw: size, sh: size };
 }
 
 function rotatePoint(p, rx, ry, rz) {
@@ -58,7 +207,7 @@ function projectPoint(p, cw, ch, scale, fov = 3.6) {
   };
 }
 
-function attachOrbitControls(canvas, state, onChange) {
+function attachOrbitControls2D(canvas, state, onChange) {
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -86,8 +235,8 @@ function attachOrbitControls(canvas, state, onChange) {
     if (pointers.size === 2) {
       const pts = [...pointers.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      if (lastPinchDist > 0) {
-        state.zoom = clamp(state.zoom * (dist / lastPinchDist), 0.65, 2.3);
+      if (lastPinchDist > 1) {
+        state.zoom = clamp(state.zoom * (dist / lastPinchDist), 0.65, 2.5);
         onChange?.();
       }
       lastPinchDist = dist;
@@ -99,15 +248,22 @@ function attachOrbitControls(canvas, state, onChange) {
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    state.orbitY = clamp(state.orbitY + dx * 0.012, -1.5, 1.5);
-    state.orbitX = clamp(state.orbitX + dy * 0.012, -1.0, 1.0);
+    state.orbitY = clamp(state.orbitY + dx * 0.012, -1.6, 1.6);
+    state.orbitX = clamp(state.orbitX + dy * 0.012, -1.1, 1.1);
     onChange?.();
   });
 
   const end = (e) => {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) lastPinchDist = 0;
-    if (pointers.size === 0) dragging = false;
+    if (pointers.size === 1) {
+      const remaining = [...pointers.values()][0];
+      lastX = remaining.x;
+      lastY = remaining.y;
+      dragging = true;
+    } else if (pointers.size === 0) {
+      dragging = false;
+    }
     try { canvas.releasePointerCapture(e.pointerId); } catch {}
   };
   canvas.addEventListener('pointerup', end);
@@ -118,7 +274,7 @@ function attachOrbitControls(canvas, state, onChange) {
     (e) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
-      state.zoom = clamp(state.zoom * factor, 0.65, 2.3);
+      state.zoom = clamp(state.zoom * factor, 0.65, 2.5);
       onChange?.();
     },
     { passive: false }
@@ -148,12 +304,11 @@ function hexAlpha(hex, a) {
   return `rgba(${r},${g},${b},${a})`;
 }
 
-// Software UV-mapped affine triangle draw onto Canvas 2D
+// Software UV-mapped affine triangle draw onto Canvas 2D (fallback path)
 function drawTexturedTriangle(ctx, img, sx0, sy0, sx1, sy1, sx2, sy2, dx0, dy0, dx1, dy1, dx2, dy2) {
   const denom = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
   if (Math.abs(denom) < 0.001) return;
 
-  // Slightly expand destination vertices from centroid to eliminate hairline seams
   const cx = (dx0 + dx1 + dx2) / 3;
   const cy = (dy0 + dy1 + dy2) / 3;
   const pad = 0.65;
@@ -188,100 +343,239 @@ function drawTexturedTriangle(ctx, img, sx0, sy0, sx1, sy1, sx2, sy2, dx0, dy0, 
   ctx.restore();
 }
 
-// Compute realistic anatomical face relief depth for normalized face coords (u, v in [-1, 1])
-function faceReliefZ(u, v) {
-  const r2 = u * u * 0.92 + v * v * 0.76;
-  if (r2 >= 1.15) return -0.18;
+// ---------- Reusable module-scope math helpers (zero GC inside render loop) ----------
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _vMid = new THREE.Vector3();
+const _vTip = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _ndc = new THREE.Vector2();
+const _localHit = new THREE.Vector3();
+const AVG_FACE_WIDTH_CM = 14.5; // Average adult bizygomatic breadth (234 <-> 454)
 
-  // Base ellipsoidal skull curvature
-  let z = Math.sqrt(Math.max(0.02, 1.0 - Math.min(0.98, r2 * 0.85))) * 0.72;
-
-  // Forehead convexity
-  z += Math.exp(-((v + 0.52) ** 2) / 0.14) * Math.exp(-(u * u) / 0.55) * 0.08;
-
-  // Brow ridge
-  z += Math.exp(-((v + 0.25) ** 2) / 0.028) * Math.exp(-(u * u) / 0.42) * 0.09;
-
-  // Recessed eye sockets (left and right)
-  const eyeSocketL = Math.exp(-(((u + 0.31) ** 2) / 0.048 + ((v + 0.11) ** 2) / 0.024));
-  const eyeSocketR = Math.exp(-(((u - 0.31) ** 2) / 0.048 + ((v + 0.11) ** 2) / 0.024));
-  z -= (eyeSocketL + eyeSocketR) * 0.11;
-
-  // Nose bridge & protruding tip
-  const noseBridge = Math.exp(-(u * u) / 0.024) * Math.exp(-((v - 0.02) ** 2) / 0.11);
-  const noseTip = Math.exp(-(u * u) / 0.028) * Math.exp(-((v - 0.20) ** 2) / 0.030);
-  z += noseBridge * 0.20 + noseTip * 0.16;
-
-  // Cheekbones
-  const cheekL = Math.exp(-(((u + 0.44) ** 2) / 0.09 + ((v - 0.16) ** 2) / 0.08));
-  const cheekR = Math.exp(-(((u - 0.44) ** 2) / 0.09 + ((v - 0.16) ** 2) / 0.08));
-  z += (cheekL + cheekR) * 0.08;
-
-  // Lips slight protrusion
-  z += Math.exp(-(u * u) / 0.09) * Math.exp(-((v - 0.47) ** 2) / 0.018) * 0.075;
-
-  // Chin prominence
-  z += Math.exp(-(u * u) / 0.07) * Math.exp(-((v - 0.74) ** 2) / 0.032) * 0.07;
-
-  return z;
-}
-
-// Compute face crop rect in source pixels from tracking data
-function computeFaceCropRect(srcW, srcH, tracking) {
-  let cx = srcW * 0.5;
-  let cy = srcH * 0.44;
-  let size = Math.min(srcW, srcH) * 0.54;
-
-  if (tracking?.faceContour && tracking.faceContour.length >= 6) {
-    let minX = 1, maxX = 0, minY = 1, maxY = 0;
-    for (const p of tracking.faceContour) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    const bw = (maxX - minX) * srcW;
-    const bh = (maxY - minY) * srcH;
-    if (bw > 24 && bh > 24) {
-      cx = ((minX + maxX) * 0.5) * srcW;
-      cy = ((minY + maxY) * 0.5) * srcH;
-      size = Math.max(bw, bh) * 1.18;
-    }
-  } else if (tracking?.leftEye && tracking?.rightEye) {
-    const lx = tracking.leftEye.x * srcW;
-    const ly = tracking.leftEye.y * srcH;
-    const rx = tracking.rightEye.x * srcW;
-    const ry = tracking.rightEye.y * srcH;
-    const ipd = Math.hypot(rx - lx, ry - ly);
-    if (ipd > 10) {
-      cx = (lx + rx) * 0.5;
-      cy = (ly + ry) * 0.5 + ipd * 0.28;
-      size = ipd * 3.1;
-    }
-  } else if (tracking?.eye) {
-    cx = tracking.eye.x * srcW;
-    cy = tracking.eye.y * srcH + Math.min(srcW, srcH) * 0.06;
-    size = Math.min(srcW, srcH) * 0.48;
-  }
-
-  size = clamp(size, 64, Math.min(srcW, srcH));
-  const sx = clamp(cx - size * 0.5, 0, Math.max(0, srcW - size));
-  const sy = clamp(cy - size * 0.5, 0, Math.max(0, srcH - size));
-  return { sx, sy, sw: size, sh: size };
-}
-
-// ---------- Realistic Image-Textured 3D Face Pose Renderer ----------
-export class Face3DRenderer {
-  constructor(canvas, readoutEl = null) {
+// ---------- 2D Software Fallback for the 468-vertex canonical face mesh ----------
+class Face2DFallback {
+  constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.view = { orbitX: 0.08, orbitY: -0.22, zoom: 1.0 };
+    this.lastDrawArgs = null;
+    attachOrbitControls2D(canvas, this.view, () => {
+      if (this.lastDrawArgs) this.draw(this.lastDrawArgs);
+    });
+  }
+
+  resetView() {
+    this.view.orbitX = 0.08;
+    this.view.orbitY = -0.22;
+    this.view.zoom = 1.0;
+    if (this.lastDrawArgs) this.draw(this.lastDrawArgs);
+  }
+
+  draw(args) {
+    this.lastDrawArgs = args;
+    const dpr = syncCanvasDPR(this.canvas);
+    if (!dpr || !this.ctx) return;
+
+    const {
+      positions,
+      uvs,
+      texCanvas,
+      hasTexture,
+      hasLive468,
+      mode,
+      accentHex,
+      leftEyeHex,
+      rightEyeHex,
+      vectorHex,
+      yaw,
+      pitch,
+      roll,
+      gaze,
+    } = args;
+
+    const ctx = this.ctx;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
+
+    const bg = ctx.createRadialGradient(
+      cw * 0.5,
+      ch * 0.45,
+      Math.min(cw, ch) * 0.08,
+      cw * 0.5,
+      ch * 0.5,
+      Math.max(cw, ch) * 0.68
+    );
+    bg.addColorStop(0, '#0c1c2c');
+    bg.addColorStop(1, '#040a10');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, cw, ch);
+
+    const scale = Math.min(cw, ch) * 0.36 * this.view.zoom;
+    const headRx = hasLive468 ? 0 : degToRad(pitch);
+    const headRy = hasLive468 ? 0 : degToRad(yaw);
+    const headRz = hasLive468 ? 0 : degToRad(roll);
+
+    const transform3d = (pt) => {
+      const local = rotatePoint(pt, headRx, headRy, headRz);
+      return rotatePoint(local, this.view.orbitX, this.view.orbitY, 0);
+    };
+    const project3d = (pt) => projectPoint(transform3d(pt), cw, ch, scale);
+
+    // Reference ring
+    ctx.strokeStyle = 'rgba(130, 165, 184, 0.14)';
+    ctx.lineWidth = Math.max(0.8, dpr * 0.75);
+    ctx.beginPath();
+    ctx.arc(cw * 0.5, ch * 0.5, Math.min(cw, ch) * 0.43, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const tw = texCanvas?.width || 256;
+    const th = texCanvas?.height || 256;
+
+    // Transform all 468 vertices (note: flip Y back for Canvas 2D Y-down)
+    const tx = new Float32Array(CANONICAL_VERTEX_COUNT);
+    const ty = new Float32Array(CANONICAL_VERTEX_COUNT);
+    const wz = new Float32Array(CANONICAL_VERTEX_COUNT);
+    const wx = new Float32Array(CANONICAL_VERTEX_COUNT);
+    const wy = new Float32Array(CANONICAL_VERTEX_COUNT);
+
+    for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+      const o = i * 3;
+      const w3 = transform3d([positions[o], -positions[o + 1], -positions[o + 2]]);
+      const p2 = projectPoint(w3, cw, ch, scale);
+      wx[i] = w3[0];
+      wy[i] = w3[1];
+      wz[i] = w3[2];
+      tx[i] = p2.x;
+      ty[i] = p2.y;
+    }
+
+    if (mode === 'points') {
+      ctx.fillStyle = hexAlpha(accentHex, 0.92);
+      const r = Math.max(1.2, 1.55 * dpr);
+      for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+        ctx.beginPath();
+        ctx.arc(tx[i], ty[i], r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (mode === 'wire') {
+      ctx.strokeStyle = hexAlpha(accentHex, 0.72);
+      ctx.lineWidth = Math.max(0.55, 0.65 * dpr);
+      ctx.beginPath();
+      for (let i = 0; i < CANONICAL_EDGE_INDICES.length; i += 2) {
+        const a = CANONICAL_EDGE_INDICES[i];
+        const b = CANONICAL_EDGE_INDICES[i + 1];
+        ctx.moveTo(tx[a], ty[a]);
+        ctx.lineTo(tx[b], ty[b]);
+      }
+      ctx.stroke();
+    } else {
+      const tris = [];
+      for (let i = 0; i < TRIANGULATION.length; i += 3) {
+        const a = TRIANGULATION[i];
+        const b = TRIANGULATION[i + 1];
+        const c = TRIANGULATION[i + 2];
+        const avgZ = (wz[a] + wz[b] + wz[c]) / 3;
+        const ux = wx[b] - wx[a], uy = wy[b] - wy[a], uz = wz[b] - wz[a];
+        const vx = wx[c] - wx[a], vy = wy[c] - wy[a], vz = wz[c] - wz[a];
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        const ndotl = clamp((nx * 0.28 - ny * 0.35 - nz * 0.9) / nLen, -1, 1);
+        tris.push({ a, b, c, avgZ, ndotl });
+      }
+      tris.sort((t1, t2) => t2.avgZ - t1.avgZ);
+
+      for (const { a, b, c, ndotl } of tris) {
+        if (mode === 'texture' && hasTexture && texCanvas) {
+          drawTexturedTriangle(
+            ctx,
+            texCanvas,
+            uvs[a * 2] * tw,
+            (1 - uvs[a * 2 + 1]) * th,
+            uvs[b * 2] * tw,
+            (1 - uvs[b * 2 + 1]) * th,
+            uvs[c * 2] * tw,
+            (1 - uvs[c * 2 + 1]) * th,
+            tx[a], ty[a], tx[b], ty[b], tx[c], ty[c]
+          );
+          const shade = clamp((0.68 - ndotl) * 0.38, 0, 0.42);
+          if (shade > 0.03) {
+            ctx.beginPath();
+            ctx.moveTo(tx[a], ty[a]);
+            ctx.lineTo(tx[b], ty[b]);
+            ctx.lineTo(tx[c], ty[c]);
+            ctx.closePath();
+            ctx.fillStyle = `rgba(3,10,18,${shade.toFixed(3)})`;
+            ctx.fill();
+          }
+        } else {
+          const bVal = Math.round(clamp(78 + ndotl * 92, 28, 210));
+          ctx.beginPath();
+          ctx.moveTo(tx[a], ty[a]);
+          ctx.lineTo(tx[b], ty[b]);
+          ctx.lineTo(tx[c], ty[c]);
+          ctx.closePath();
+          ctx.fillStyle =
+            mode === 'clay'
+              ? `rgb(${bVal}, ${Math.round(bVal * 0.98)}, ${Math.round(bVal * 0.96)})`
+              : `rgb(${Math.round(bVal * 0.45)}, ${Math.round(bVal * 0.7)}, ${Math.round(bVal * 0.92)})`;
+          ctx.fill();
+        }
+      }
+    }
+
+    // Eye dots & gaze ray (MediaPipe landmark indices: L eye ~468/386, R eye ~33/159)
+    const le = [positions[386 * 3], -positions[386 * 3 + 1], -positions[386 * 3 + 2]];
+    const re = [positions[159 * 3], -positions[159 * 3 + 1], -positions[159 * 3 + 2]];
+    const mid = [(le[0] + re[0]) * 0.5, (le[1] + re[1]) * 0.5, (le[2] + re[2]) * 0.5];
+    const gx = clamp((gaze?.dx || 0) * 1.45, -0.95, 0.95);
+    const gy = clamp((gaze?.dy || 0) * 1.45, -0.75, 0.75);
+    const pL = project3d(le);
+    const pR = project3d(re);
+    const pMid = project3d(mid);
+    const pTip = project3d([mid[0] + gx, mid[1] + gy, mid[2] - 1.1]);
+
+    const rEye = Math.max(2.0, 2.5 * dpr);
+    ctx.fillStyle = hexAlpha(leftEyeHex, 0.9);
+    ctx.beginPath();
+    ctx.arc(pL.x, pL.y, rEye, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = hexAlpha(rightEyeHex, 0.9);
+    ctx.beginPath();
+    ctx.arc(pR.x, pR.y, rEye, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = hexAlpha(vectorHex, 0.95);
+    ctx.lineWidth = Math.max(1.3, 1.8 * dpr);
+    ctx.beginPath();
+    ctx.moveTo(pMid.x, pMid.y);
+    ctx.lineTo(pTip.x, pTip.y);
+    ctx.stroke();
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(pTip.x, pTip.y, Math.max(2.2, 2.9 * dpr), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ---------- Main Three.js WebGL Face3DRenderer with Auto Fallback ----------
+export class Face3DRenderer {
+  constructor(canvas, readoutEl = null) {
+    this.fallbackCanvas = canvas;
+    this.container = canvas?.parentElement || null;
     this.readoutEl = readoutEl;
-    this.view = { orbitX: 0.06, orbitY: -0.20, zoom: 1.05 };
+
+    this.mode = 'texture'; // 'texture' | 'clay' | 'wire' | 'points'
     this.accentHex = '#22d3ee';
     this.leftEyeHex = '#22d3ee';
     this.rightEyeHex = '#38bdf8';
     this.vectorHex = '#22d3ee';
     this.showWireframe = false;
+
     this.smoothYaw = 0;
     this.smoothPitch = 0;
     this.smoothRoll = 0;
@@ -292,107 +586,639 @@ export class Face3DRenderer {
     this.lastCropRect = null;
     this.lastSrcSize = { w: 0, h: 0 };
     this.hasTexture = false;
+    this.hasLive468 = false;
+    this.usingCanonical = true;
+    this.contextLost = false;
+    this.usingWebGL = false;
 
-    // Offscreen square face texture buffer for fast affine triangle mapping
+    // Shared 468-vertex buffers (used by both WebGL and 2D fallback)
+    this.posArray = new Float32Array(CANONICAL_VERTICES);
+    this.uvArray = new Float32Array(CANONICAL_UVS);
+
+    // Detect WebGL capability & software GL
+    const probe = detectSoftwareWebGL();
+    this.isSoftwareGl = probe.isSoftware;
+
+    // Offscreen square face texture buffer
+    const texSize = this.isSoftwareGl ? 256 : 512;
     this.texCanvas = document.createElement('canvas');
-    this.texCanvas.width = 160;
-    this.texCanvas.height = 160;
+    this.texCanvas.width = texSize;
+    this.texCanvas.height = texSize;
     this.texCtx = this.texCanvas.getContext('2d');
 
-    // Build 3D relief grid mesh (10x12 quads = 240 smooth triangles, oval-clipped)
-    this.cols = 10;
-    this.rows = 12;
-    this.vertices = [];
-    this.tris = [];
-    const tw = this.texCanvas.width;
-    const th = this.texCanvas.height;
+    // Always instantiate 2D fallback ready to take over instantly
+    this.fallback2d = new Face2DFallback(this.fallbackCanvas);
 
-    for (let r = 0; r <= this.rows; r++) {
-      const vNorm = r / this.rows; // 0..1
-      const v = vNorm * 2 - 1; // -1..1
-      for (let c = 0; c <= this.cols; c++) {
-        const uNorm = c / this.cols; // 0..1
-        const u = uNorm * 2 - 1; // -1..1
-        const x = u * 0.74;
-        const y = v * 0.92;
-        const z = faceReliefZ(u, v);
-        this.vertices.push({
-          x,
-          y,
-          z,
-          u: uNorm * tw,
-          v: vNorm * th,
-          un: uNorm,
-          vn: vNorm,
-          inOval: (u * u) / 0.96 + (v * v) / 1.06 <= 1.12,
-        });
+    // Initialize Three.js WebGL renderer when supported
+    this.renderer = null;
+    this.scene = null;
+    this.camera = null;
+    this.controls = null;
+    this.headGroup = null;
+    this.faceMesh = null;
+    this.wireLines = null;
+    this.pointCloud = null;
+    this.faceGeo = null;
+    this.posAttr = null;
+    this.uvAttr = null;
+    this.videoTex = null;
+    this.matTexture = null;
+    this.matClay = null;
+    this.matWireCore = null;
+    this.matWire = null;
+    this.matPoints = null;
+    this.pointSpriteTex = null;
+    this.leftEyeDot = null;
+    this.rightEyeDot = null;
+    this.gazeLine = null;
+    this.gazeTip = null;
+    this.gazePositions = new Float32Array(6);
+    this.annotGroup = null;
+    this.annotLineGeo = null;
+    this.annotLineMat = null;
+    this.annotLines = null;
+    this.annotDotGeo = null;
+    this.annotDotMat = null;
+    this.annotDotPool = [];
+    this.webglCanvas = null;
+    this._renderPending = false;
+    this._renderBusy = false;
+    this._renderDirty = false;
+    this._frameId = 0;
+    this.onSurfaceClick = null;
+    this.onMeasure3D = null;
+    this.matHitProxy = null;
+    this._lastMeasureText = '';
+    this.lastTexFrameTime = null;
+    this.lastTexSrc = null;
+    this.lastTexW = 0;
+    this.lastTexH = 0;
+
+    if (probe.supported && this.container) {
+      try {
+        this._initWebGL();
+        this.usingWebGL = true;
+        this.fallbackCanvas.hidden = true;
+        this.webglCanvas.hidden = false;
+      } catch (err) {
+        console.warn('[Face3D] WebGL initialization failed, falling back to Canvas 2D:', err);
+        this.usingWebGL = false;
+        this.fallbackCanvas.hidden = false;
       }
+    } else {
+      this.usingWebGL = false;
+      this.fallbackCanvas.hidden = false;
     }
 
-    const stride = this.cols + 1;
-    for (let r = 0; r < this.rows; r++) {
-      for (let c = 0; c < this.cols; c++) {
-        const i00 = r * stride + c;
-        const i10 = i00 + 1;
-        const i01 = (r + 1) * stride + c;
-        const i11 = i01 + 1;
-        const v00 = this.vertices[i00];
-        const v10 = this.vertices[i10];
-        const v01 = this.vertices[i01];
-        const v11 = this.vertices[i11];
-        if (v00.inOval || v10.inOval || v01.inOval || v11.inOval) {
-          this.tris.push([i00, i10, i11]);
-          this.tris.push([i00, i11, i01]);
-        }
-      }
+    // Observe container resize (handles Expand / Fullscreen / orientation change cleanly)
+    if (typeof ResizeObserver !== 'undefined' && this.container) {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(this.container);
     }
 
-    // Back-side subtle skull shell wireframe for depth when rotated sharply
-    this.backRings = [];
-    for (let i = 1; i <= 5; i++) {
-      const phi = (i / 6) * Math.PI;
-      const ring = [];
-      for (let j = 0; j <= 18; j++) {
-        const th2 = (j / 18) * Math.PI * 2;
-        ring.push([
-          Math.sin(phi) * Math.cos(th2) * 0.70,
-          Math.cos(phi) * 0.90,
-          Math.sin(phi) * Math.sin(th2) * 0.62 - 0.12,
-        ]);
-      }
-      this.backRings.push(ring);
-    }
-
-    this.leftEyePt = [-0.26, -0.14, 0.66];
-    this.rightEyePt = [0.26, -0.14, 0.66];
-    this.noseTip = [0, 0.16, 0.96];
-
-    attachOrbitControls(canvas, this.view, () =>
-      this.render(this.lastPose, this.lastGaze, null, 0, 0, this.lastTracking, this.lastAnnotations)
-    );
+    this._applyModeVisuals();
+    this._updateReadout();
   }
 
-  setColors({ accent, leftEye, rightEye, vector }) {
-    if (accent) this.accentHex = accent;
-    if (leftEye) this.leftEyeHex = leftEye;
-    if (rightEye) this.rightEyeHex = rightEye;
-    if (vector) this.vectorHex = vector;
+  _initWebGL() {
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setClearColor(0x050d14, 1);
+
+    this.webglCanvas = this.renderer.domElement;
+    this.webglCanvas.className = 'face3d-webgl-canvas';
+    this.webglCanvas.setAttribute('aria-label', 'Interactive WebGL 3D face mesh');
+    this.container.appendChild(this.webglCanvas);
+
+    // Graceful WebGL context loss / restore handling -> automatic Canvas 2D fallback
+    this.webglCanvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.usingWebGL = false;
+      this.webglCanvas.hidden = true;
+      this.fallbackCanvas.hidden = false;
+      this._renderFallbackNow();
+      this._updateReadout();
+    });
+
+    this.webglCanvas.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      this.usingWebGL = true;
+      this.fallbackCanvas.hidden = true;
+      this.webglCanvas.hidden = false;
+      if (this.videoTex) this.videoTex.needsUpdate = true;
+      this.resize();
+      this._requestRender();
+      this._updateReadout();
+    });
+
+    // Scene & Fog matching deep tactical navy background
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x050d14);
+    this.scene.fog = new THREE.FogExp2(0x050d14, 0.08);
+
+    // Zero-dependency procedural studio environment map for realistic PBR depth
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+
+    // Camera
+    this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 30);
+    this.camera.position.set(0.55, 0.18, 3.65);
+
+    // OrbitControls (touch pinch + drag + wheel zoom)
+    this.controls = new OrbitControls(this.camera, this.webglCanvas);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.enablePan = false;
+    this.controls.minDistance = 1.65;
+    this.controls.maxDistance = 7.5;
+    this.controls.target.set(0, 0, 0.15);
+    this.controls.addEventListener('change', () => this._requestRender());
+
+    // Studio 3-point warm/cool lighting rig
+    const hemi = new THREE.HemisphereLight(0xaad8ff, 0x162230, 0.9);
+    this.scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.55);
+    keyLight.position.set(2.4, 2.8, 3.4);
+    this.scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x7cc8ff, 0.65);
+    fillLight.position.set(-2.6, 0.6, 2.0);
+    this.scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.85);
+    rimLight.position.set(0.0, 2.2, -3.2);
+    this.scene.add(rimLight);
+    this.rimLight = rimLight;
+
+    // Subtle tactical reference ring around head space
+    const ringGeo = new THREE.RingGeometry(1.18, 1.195, 72);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = Math.PI * 0.5;
+    ring.position.y = -1.08;
+    this.scene.add(ring);
+    this.refRing = ring;
+
+    // Group holding face mesh, wireframe, points, eyes, gaze ray, annotations
+    this.headGroup = new THREE.Group();
+    this.scene.add(this.headGroup);
+
+    // Build real MediaPipe 468-vertex / 898-triangle BufferGeometry
+    this.faceGeo = new THREE.BufferGeometry();
+    this.posAttr = new THREE.BufferAttribute(this.posArray, 3);
+    this.posAttr.setUsage(THREE.DynamicDrawUsage);
+    this.uvAttr = new THREE.BufferAttribute(this.uvArray, 2);
+    this.uvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.faceGeo.setAttribute('position', this.posAttr);
+    this.faceGeo.setAttribute('uv', this.uvAttr);
+    this.faceGeo.setIndex(new THREE.BufferAttribute(TRIANGULATION, 1));
+    this.faceGeo.computeVertexNormals();
+    this.faceGeo.computeBoundingSphere();
+
+    // Live video crop CanvasTexture (SRGB + max anisotropy)
+    this.videoTex = new THREE.CanvasTexture(this.texCanvas);
+    this.videoTex.colorSpace = THREE.SRGBColorSpace;
+    this.videoTex.minFilter = THREE.LinearFilter;
+    this.videoTex.magFilter = THREE.LinearFilter;
+    this.videoTex.generateMipmaps = false;
+    this.videoTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+
+    // Materials for TEXTURE / CLAY / WIRE / POINTS modes
+    this.matTexture = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+      envMapIntensity: 0.35,
+    });
+
+    this.matClay = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.56,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      envMapIntensity: 0.55,
+    });
+
+    this.matWireCore = new THREE.MeshStandardMaterial({
+      color: 0x071522,
+      roughness: 0.9,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.68,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+      side: THREE.FrontSide,
+    });
+
+    // Invisible double-sided hit proxy keeps raycasting working cleanly in POINTS mode
+    this.matHitProxy = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.faceMesh = new THREE.Mesh(this.faceGeo, this.matClay);
+    this.headGroup.add(this.faceMesh);
+
+    // Raycast tap/click directly onto the 3D face mesh (distinguishes tap from orbit drag)
+    this._attachSurfaceRaycast();
+
+    // Wireframe LineSegments sharing the exact same live posAttr buffer (zero copy!)
+    this.wireGeo = new THREE.BufferGeometry();
+    this.wireGeo.setAttribute('position', this.posAttr);
+    this.wireGeo.setIndex(new THREE.BufferAttribute(CANONICAL_EDGE_INDICES, 1));
+    this.matWire = new THREE.LineBasicMaterial({
+      color: new THREE.Color(this.accentHex),
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.wireLines = new THREE.LineSegments(this.wireGeo, this.matWire);
+    this.wireLines.renderOrder = 2;
+    this.headGroup.add(this.wireLines);
+
+    // 468-point tactical landmark cloud sharing the exact same posAttr buffer
+    this.pointSpriteTex = createPointSpriteTexture();
+    this.matPoints = new THREE.PointsMaterial({
+      color: new THREE.Color(this.accentHex),
+      size: 0.052,
+      map: this.pointSpriteTex,
+      transparent: true,
+      alphaTest: 0.12,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.pointCloud = new THREE.Points(this.faceGeo, this.matPoints);
+    this.pointCloud.renderOrder = 3;
+    this.headGroup.add(this.pointCloud);
+
+    // Eye marker spheres + live 3D gaze vector ray
+    const eyeSphereGeo = new THREE.SphereGeometry(0.036, 12, 12);
+    this.matLeftEye = new THREE.MeshBasicMaterial({ color: new THREE.Color(this.leftEyeHex) });
+    this.matRightEye = new THREE.MeshBasicMaterial({ color: new THREE.Color(this.rightEyeHex) });
+    this.leftEyeDot = new THREE.Mesh(eyeSphereGeo, this.matLeftEye);
+    this.rightEyeDot = new THREE.Mesh(eyeSphereGeo, this.matRightEye);
+    this.headGroup.add(this.leftEyeDot, this.rightEyeDot);
+
+    this.gazeGeo = new THREE.BufferGeometry();
+    this.gazePositionsAttr = new THREE.BufferAttribute(this.gazePositions, 3);
+    this.gazeGeo.setAttribute('position', this.gazePositionsAttr);
+    this.matGazeLine = new THREE.LineBasicMaterial({ color: new THREE.Color(this.vectorHex) });
+    this.gazeLine = new THREE.Line(this.gazeGeo, this.matGazeLine);
+    this.headGroup.add(this.gazeLine);
+
+    const tipGeo = new THREE.SphereGeometry(0.042, 12, 12);
+    this.matGazeTip = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    this.gazeTip = new THREE.Mesh(tipGeo, this.matGazeTip);
+    this.headGroup.add(this.gazeTip);
+
+    // Custom user annotation group (projected points & measurement lines)
+    this.annotGroup = new THREE.Group();
+    this.headGroup.add(this.annotGroup);
+    this.annotLineGeo = new THREE.BufferGeometry();
+    this.annotLineMat = new THREE.LineBasicMaterial({ color: 0xfacc15 });
+    this.annotLines = new THREE.LineSegments(this.annotLineGeo, this.annotLineMat);
+    this.annotLines.renderOrder = 4;
+    this.annotGroup.add(this.annotLines);
+    this.annotDotGeo = new THREE.SphereGeometry(0.028, 10, 10);
+    this.annotDotMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+
+    this._syncEyeAndGazeObjects(this.lastGaze);
+    this.resize();
+  }
+
+  _applyModeVisuals() {
+    this.showWireframe = this.mode === 'wire';
+    if (!this.usingWebGL || !this.faceMesh) return;
+
+    if (this.mode === 'texture') {
+      this.faceMesh.visible = true;
+      if (this.hasTexture) {
+        if (this.matTexture.map !== this.videoTex) {
+          this.matTexture.map = this.videoTex;
+          this.matTexture.needsUpdate = true;
+        }
+        this.faceMesh.material = this.matTexture;
+      } else {
+        // Before any video frame is loaded, show crisp sculpted canonical clay
+        this.faceMesh.material = this.matClay;
+      }
+      this.wireLines.visible = !this.hasTexture;
+      this.matWire.opacity = this.hasTexture ? 0.25 : 0.16;
+      this.pointCloud.visible = false;
+    } else if (this.mode === 'clay') {
+      this.faceMesh.visible = true;
+      this.faceMesh.material = this.matClay;
+      this.wireLines.visible = false;
+      this.pointCloud.visible = false;
+    } else if (this.mode === 'wire') {
+      this.faceMesh.visible = true;
+      this.faceMesh.material = this.matWireCore;
+      this.wireLines.visible = true;
+      this.matWire.opacity = 0.88;
+      this.pointCloud.visible = false;
+    } else if (this.mode === 'points') {
+      // Keep faceMesh invisible in color/depth buffers so Raycaster still hits it
+      this.faceMesh.visible = true;
+      this.faceMesh.material = this.matHitProxy;
+      this.wireLines.visible = true;
+      this.matWire.opacity = 0.18;
+      this.pointCloud.visible = true;
+    }
+  }
+
+  setOnSurfaceClick(cb) {
+    this.onSurfaceClick = typeof cb === 'function' ? cb : null;
+  }
+
+  setOnMeasure3D(cb) {
+    this.onMeasure3D = typeof cb === 'function' ? cb : null;
+  }
+
+  getActiveCanvas() {
+    if (this.usingWebGL && this.webglCanvas) return this.webglCanvas;
+    return this.canvas;
+  }
+
+  _getCmPerUnit() {
+    // MediaPipe landmarks 234 (left cheek/tragus) and 454 (right cheek/tragus) ≈ 14.5 cm
+    const p = this.posArray;
+    const dx = p[454 * 3] - p[234 * 3];
+    const dy = p[454 * 3 + 1] - p[234 * 3 + 1];
+    const dz = p[454 * 3 + 2] - p[234 * 3 + 2];
+    const cheekSpan = Math.hypot(dx, dy, dz);
+    if (cheekSpan > 0.2) return AVG_FACE_WIDTH_CM / cheekSpan;
+    return 9.8;
+  }
+
+  _attachSurfaceRaycast() {
+    if (!this.webglCanvas) return;
+    let downX = 0;
+    let downY = 0;
+    let downTime = 0;
+    let activePointers = 0;
+
+    this.webglCanvas.addEventListener('pointerdown', (e) => {
+      activePointers++;
+      if (activePointers === 1) {
+        downX = e.clientX;
+        downY = e.clientY;
+        downTime = performance.now();
+      }
+    });
+
+    this.webglCanvas.addEventListener('pointercancel', () => {
+      activePointers = Math.max(0, activePointers - 1);
+    });
+
+    this.webglCanvas.addEventListener('pointerup', (e) => {
+      const wasSingle = activePointers === 1;
+      activePointers = Math.max(0, activePointers - 1);
+      if (!wasSingle || !this.onSurfaceClick || !this.usingWebGL || !this.faceMesh) return;
+
+      const moveDist = Math.hypot(e.clientX - downX, e.clientY - downY);
+      const elapsed = performance.now() - downTime;
+      if (moveDist > 6 || elapsed > 450) return;
+
+      const rect = this.webglCanvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      _raycaster.setFromCamera(_ndc, this.camera);
+      const hits = _raycaster.intersectObject(this.faceMesh, false);
+      if (!hits || hits.length === 0) return;
+
+      const hit = hits[0];
+      // Convert hit point to headGroup local coordinates
+      _localHit.copy(hit.point);
+      this.headGroup.worldToLocal(_localHit);
+
+      // Find nearest landmark vertex among the intersected triangle's 3 vertices
+      let anchorIdx = -1;
+      if (hit.face) {
+        const candidates = [hit.face.a, hit.face.b, hit.face.c];
+        let bestD2 = Infinity;
+        for (let i = 0; i < 3; i++) {
+          const idx = candidates[i];
+          const o = idx * 3;
+          const dx = this.posArray[o] - _localHit.x;
+          const dy = this.posArray[o + 1] - _localHit.y;
+          const dz = this.posArray[o + 2] - _localHit.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            anchorIdx = idx;
+          }
+        }
+      }
+
+      // Compute normalized video frame coordinates from hit UV + current face crop rect
+      let normX = null;
+      let normY = null;
+      if (hit.uv && this.lastCropRect && this.lastSrcSize.w > 0 && this.lastSrcSize.h > 0) {
+        normX = clamp((this.lastCropRect.sx + hit.uv.x * this.lastCropRect.sw) / this.lastSrcSize.w, 0.01, 0.99);
+        normY = clamp((this.lastCropRect.sy + (1 - hit.uv.y) * this.lastCropRect.sh) / this.lastSrcSize.h, 0.01, 0.99);
+      } else if (this.lastTracking?.faceLandmarks468 && anchorIdx >= 0) {
+        const o = anchorIdx * 3;
+        normX = clamp(this.lastTracking.faceLandmarks468[o], 0.01, 0.99);
+        normY = clamp(this.lastTracking.faceLandmarks468[o + 1], 0.01, 0.99);
+      }
+
+      const cmScale = this._getCmPerUnit();
+      this.onSurfaceClick({
+        anchorIdx,
+        x: normX,
+        y: normY,
+        hit3d: { x: _localHit.x, y: _localHit.y, z: _localHit.z },
+        cmScale,
+        shiftKey: e.shiftKey,
+      });
+    });
+  }
+
+  _afterDraw(cb) {
+    const gl = this.renderer?.getContext?.();
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      this._frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.contextLost || !this.renderer) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this._frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this._frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this._frameId = window.setTimeout(poll, 5);
+  }
+
+  _requestRender() {
+    if (!this.usingWebGL || !this.renderer || this.contextLost) {
+      this._renderFallbackNow();
+      return;
+    }
+    if (this._renderBusy) {
+      this._renderDirty = true;
+      return;
+    }
+    this._renderBusy = true;
+    this._frameId = requestAnimationFrame(() => {
+      this._renderDirty = false;
+      if (!this.usingWebGL || !this.renderer || this.contextLost) {
+        this._renderBusy = false;
+        return;
+      }
+      if (this.controls) {
+        const stillDamping = this.controls.update();
+        if (stillDamping) this._renderDirty = true;
+      }
+      this.renderer.render(this.scene, this.camera);
+      const done = () => {
+        this._renderBusy = false;
+        if (this._renderDirty) this._requestRender();
+      };
+      if (this.isSoftwareGl) this._afterDraw(done);
+      else done();
+    });
+  }
+
+  _renderFallbackNow() {
+    this.fallback2d.draw({
+      positions: this.posArray,
+      uvs: this.uvArray,
+      texCanvas: this.texCanvas,
+      hasTexture: this.hasTexture,
+      hasLive468: this.hasLive468,
+      mode: this.mode,
+      accentHex: this.accentHex,
+      leftEyeHex: this.leftEyeHex,
+      rightEyeHex: this.rightEyeHex,
+      vectorHex: this.vectorHex,
+      yaw: this.smoothYaw,
+      pitch: this.smoothPitch,
+      roll: this.smoothRoll,
+      gaze: this.lastGaze,
+    });
+  }
+
+  isWebGL() {
+    return this.usingWebGL && !this.contextLost;
+  }
+
+  getMode() {
+    return this.mode;
+  }
+
+  setMode(mode) {
+    if (!FACE_3D_MODES.includes(mode)) return;
+    this.mode = mode;
+    this._applyModeVisuals();
+    this._updateReadout();
+    this._requestRender();
   }
 
   setWireframe(enabled) {
-    this.showWireframe = Boolean(enabled);
-    this.render(this.lastPose, this.lastGaze, null, 0, 0, this.lastTracking, this.lastAnnotations);
+    this.setMode(enabled ? 'wire' : 'texture');
+  }
+
+  setColors({ accent, leftEye, rightEye, vector }) {
+    if (accent) {
+      this.accentHex = accent;
+      if (this.matWire) this.matWire.color.set(accent);
+      if (this.matPoints) this.matPoints.color.set(accent);
+      if (this.refRing) this.refRing.material.color.set(accent);
+      if (this.rimLight) this.rimLight.color.set(accent);
+    }
+    if (leftEye) {
+      this.leftEyeHex = leftEye;
+      if (this.matLeftEye) this.matLeftEye.color.set(leftEye);
+    }
+    if (rightEye) {
+      this.rightEyeHex = rightEye;
+      if (this.matRightEye) this.matRightEye.color.set(rightEye);
+    }
+    if (vector) {
+      this.vectorHex = vector;
+      if (this.matGazeLine) this.matGazeLine.color.set(vector);
+    }
+    this._requestRender();
+  }
+
+  resize() {
+    if (!this.container) return;
+    const rect = this.container.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    if (this.usingWebGL && this.renderer && this.camera) {
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
+      this.camera.aspect = w / Math.max(1, h);
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h, false);
+      this.webglCanvas.style.width = '100%';
+      this.webglCanvas.style.height = '100%';
+      this._requestRender();
+    } else {
+      this._renderFallbackNow();
+    }
   }
 
   resetView() {
-    this.view.orbitX = 0.06;
-    this.view.orbitY = -0.20;
-    this.view.zoom = 1.05;
-    this.render(this.lastPose, this.lastGaze, null, 0, 0, this.lastTracking, this.lastAnnotations);
+    if (this.usingWebGL && this.camera && this.controls) {
+      this.camera.position.set(0.55, 0.18, 3.65);
+      this.controls.target.set(0, 0, 0.15);
+      this.controls.update();
+      this._requestRender();
+    } else {
+      this.fallback2d.resetView();
+    }
   }
 
-  _updateTexture(sourceCanvas, srcW, srcH, tracking) {
+  invalidateTexture() {
+    this.lastTexFrameTime = null;
+    this.lastTexSrc = null;
+  }
+
+  _updateTexture(sourceCanvas, srcW, srcH, tracking, frameTime = null) {
     if (!sourceCanvas || srcW < 16 || srcH < 16) return;
+    // Skip expensive 2D draw + GPU texture upload if the video frame itself hasn't changed
+    if (
+      this.hasTexture &&
+      frameTime !== null &&
+      Number.isFinite(frameTime) &&
+      this.lastTexFrameTime !== null &&
+      Math.abs(frameTime - this.lastTexFrameTime) < 1e-4 &&
+      this.lastTexSrc === sourceCanvas &&
+      this.lastTexW === srcW &&
+      this.lastTexH === srcH
+    ) {
+      return;
+    }
     try {
       const rect = computeFaceCropRect(srcW, srcH, tracking);
       this.lastCropRect = rect;
@@ -408,16 +1234,277 @@ export class Face3DRenderer {
         this.texCanvas.width,
         this.texCanvas.height
       );
+      const wasNoTex = !this.hasTexture;
       this.hasTexture = true;
+      this.lastTexFrameTime = Number.isFinite(frameTime) ? frameTime : null;
+      this.lastTexSrc = sourceCanvas;
+      this.lastTexW = srcW;
+      this.lastTexH = srcH;
+      if (this.videoTex) this.videoTex.needsUpdate = true;
+      if (wasNoTex) this._applyModeVisuals();
     } catch {
       this.hasTexture = false;
     }
   }
 
-  render(pose = null, gaze = null, sourceCanvas = null, srcW = 0, srcH = 0, tracking = null, annotations = null) {
-    const dpr = syncCanvasDPR(this.canvas);
-    if (!dpr) return;
+  _updateGeometryFromLandmarks(lm468, srcW, srcH, rect) {
+    // Compute face bounding box in aspect-corrected units for stable framing
+    const aspect = srcW > 0 && srcH > 0 ? srcW / srcH : 1;
+    const yScale = 1 / Math.max(0.2, aspect);
 
+    let minX = 1e9, maxX = -1e9;
+    let minY = 1e9, maxY = -1e9;
+    let minZ = 1e9, maxZ = -1e9;
+
+    for (let i = 0; i < 468; i++) {
+      const o = i * 3;
+      const lx = lm468[o];
+      const ly = lm468[o + 1] * yScale;
+      const lz = lm468[o + 2];
+      if (lx < minX) minX = lx;
+      if (lx > maxX) maxX = lx;
+      if (ly < minY) minY = ly;
+      if (ly > maxY) maxY = ly;
+      if (lz < minZ) minZ = lz;
+      if (lz > maxZ) maxZ = lz;
+    }
+
+    const span = Math.max(1e-4, maxX - minX, maxY - minY);
+    const scale = 1.85 / span;
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+
+    const pos = this.posArray;
+    const uv = this.uvArray;
+    const hasRect = Boolean(rect && rect.sw > 1 && rect.sh > 1 && srcW > 0 && srcH > 0);
+
+    for (let i = 0; i < 468; i++) {
+      const o = i * 3;
+      const rawX = lm468[o];
+      const rawY = lm468[o + 1];
+      const rawZ = lm468[o + 2];
+
+      // Convert MediaPipe normalized coords (+Y down, +Z into screen) -> Three.js (+Y up, +Z toward viewer)
+      pos[o] = (rawX - cx) * scale;
+      pos[o + 1] = -(rawY * yScale - cy) * scale;
+      pos[o + 2] = -(rawZ - cz) * scale;
+
+      if (hasRect) {
+        const u = clamp((rawX * srcW - rect.sx) / rect.sw, 0.002, 0.998);
+        const v = clamp(1.0 - (rawY * srcH - rect.sy) / rect.sh, 0.002, 0.998);
+        uv[i * 2] = u;
+        uv[i * 2 + 1] = v;
+      }
+    }
+
+    this.hasLive468 = true;
+    this.usingCanonical = false;
+
+    if (this.posAttr) this.posAttr.needsUpdate = true;
+    if (this.uvAttr && hasRect) this.uvAttr.needsUpdate = true;
+    if (this.faceGeo) {
+      this.faceGeo.computeVertexNormals();
+      this.faceGeo.computeBoundingSphere();
+    }
+  }
+
+  _restoreCanonicalGeometry() {
+    if (this.usingCanonical && !this.hasLive468) return;
+    this.posArray.set(CANONICAL_VERTICES);
+    this.uvArray.set(CANONICAL_UVS);
+    this.hasLive468 = false;
+    this.usingCanonical = true;
+    if (this.posAttr) this.posAttr.needsUpdate = true;
+    if (this.uvAttr) this.uvAttr.needsUpdate = true;
+    if (this.faceGeo) {
+      this.faceGeo.computeVertexNormals();
+      this.faceGeo.computeBoundingSphere();
+    }
+  }
+
+  _syncEyeAndGazeObjects(gaze) {
+    if (!this.usingWebGL || !this.leftEyeDot) return;
+    const p = this.posArray;
+    // Left eye upper/inner midpoint proxy (MediaPipe 386 & 374), Right eye (159 & 145)
+    _vA.set(
+      (p[386 * 3] + p[374 * 3]) * 0.5,
+      (p[386 * 3 + 1] + p[374 * 3 + 1]) * 0.5,
+      (p[386 * 3 + 2] + p[374 * 3 + 2]) * 0.5 + 0.04
+    );
+    _vB.set(
+      (p[159 * 3] + p[145 * 3]) * 0.5,
+      (p[159 * 3 + 1] + p[145 * 3 + 1]) * 0.5,
+      (p[159 * 3 + 2] + p[145 * 3 + 2]) * 0.5 + 0.04
+    );
+    this.leftEyeDot.position.copy(_vA);
+    this.rightEyeDot.position.copy(_vB);
+
+    _vMid.addVectors(_vA, _vB).multiplyScalar(0.5);
+    const gx = clamp((gaze?.dx || 0) * 1.45, -0.95, 0.95);
+    const gy = clamp(-(gaze?.dy || 0) * 1.45, -0.75, 0.75);
+    _vTip.set(_vMid.x + gx, _vMid.y + gy, _vMid.z + 1.05);
+
+    this.gazePositions[0] = _vMid.x;
+    this.gazePositions[1] = _vMid.y;
+    this.gazePositions[2] = _vMid.z;
+    this.gazePositions[3] = _vTip.x;
+    this.gazePositions[4] = _vTip.y;
+    this.gazePositions[5] = _vTip.z;
+    this.gazePositionsAttr.needsUpdate = true;
+    this.gazeTip.position.copy(_vTip);
+  }
+
+  _syncAnnotations3D(annotations) {
+    if (!this.usingWebGL || !this.annotGroup) return;
+    if (!annotations || annotations.visible === false) {
+      this.annotGroup.visible = false;
+      if (this._lastMeasureText !== '') {
+        this._lastMeasureText = '';
+        this.onMeasure3D?.('');
+      }
+      return;
+    }
+
+    const { points = [], lines = [] } = annotations;
+    if (points.length === 0) {
+      this.annotGroup.visible = false;
+      if (this._lastMeasureText !== '') {
+        this._lastMeasureText = '';
+        this.onMeasure3D?.('');
+      }
+      return;
+    }
+    this.annotGroup.visible = true;
+
+    const rect = this.lastCropRect;
+    const sw = this.lastSrcSize.w;
+    const sh = this.lastSrcSize.h;
+    const posById = new Map();
+    const cmScale = this._getCmPerUnit();
+
+    // Ensure dot pool matches point count
+    while (this.annotDotPool.length < points.length) {
+      const m = new THREE.Mesh(this.annotDotGeo, this.annotDotMat);
+      m.renderOrder = 5;
+      this.annotGroup.add(m);
+      this.annotDotPool.push(m);
+    }
+
+    for (let i = 0; i < this.annotDotPool.length; i++) {
+      const dot = this.annotDotPool[i];
+      if (i >= points.length) {
+        dot.visible = false;
+        continue;
+      }
+      const pt = points[i];
+      let px = 0;
+      let py = 0;
+      let pz = 0;
+
+      if (Number.isInteger(pt.anchorIdx) && pt.anchorIdx >= 0 && pt.anchorIdx < 468) {
+        // Locked directly to real 468-landmark vertex — moves perfectly with head & expressions
+        const o = pt.anchorIdx * 3;
+        px = this.posArray[o];
+        py = this.posArray[o + 1];
+        pz = this.posArray[o + 2] + 0.04;
+      } else if (rect && sw > 0 && sh > 0) {
+        // Nearest face vertex in UV space fallback
+        const uNorm = clamp((pt.x * sw - rect.sx) / rect.sw, 0, 1);
+        const vNorm = clamp(1.0 - (pt.y * sh - rect.sy) / rect.sh, 0, 1);
+        let bestIdx = 1;
+        let bestD2 = Infinity;
+        const uv = this.uvArray;
+        for (let v = 0; v < 468; v++) {
+          const du = uv[v * 2] - uNorm;
+          const dv = uv[v * 2 + 1] - vNorm;
+          const d2 = du * du + dv * dv;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = v;
+          }
+        }
+        const o = bestIdx * 3;
+        px = this.posArray[o];
+        py = this.posArray[o + 1];
+        pz = this.posArray[o + 2] + 0.04;
+      } else if (Number.isFinite(pt.x3) && Number.isFinite(pt.y3) && Number.isFinite(pt.z3)) {
+        px = pt.x3;
+        py = pt.y3;
+        pz = pt.z3 + 0.04;
+      } else {
+        dot.visible = false;
+        continue;
+      }
+
+      // Write live 3D coordinates back so 2D overlay can display real 3D distances/angles
+      pt.x3 = px;
+      pt.y3 = py;
+      pt.z3 = pz - 0.04;
+      pt.cmScale = cmScale;
+
+      dot.position.set(px, py, pz);
+      dot.visible = true;
+      posById.set(pt.id, [px, py, pz]);
+    }
+
+    let latestMeasure = '';
+    if (lines.length > 0) {
+      const segData = [];
+      for (const ln of lines) {
+        const a = posById.get(ln.a);
+        const b = posById.get(ln.b);
+        if (!a || !b) continue;
+        segData.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const dz = b[2] - a[2];
+        const distUnits = Math.hypot(dx, dy, dz);
+        const distCm = distUnits * cmScale;
+        const horiz = Math.max(1e-5, Math.hypot(dx, dz));
+        const elevDeg = (Math.atan2(dy, horiz) * 180) / Math.PI;
+        ln.dist3dCm = distCm;
+        ln.angle3dDeg = elevDeg;
+        latestMeasure = `P${ln.a}–P${ln.b}: ${distCm.toFixed(2)} cm · ${elevDeg.toFixed(1)}°`;
+      }
+      this.annotLineGeo.setAttribute('position', new THREE.Float32BufferAttribute(segData, 3));
+      this.annotLines.visible = segData.length > 0;
+    } else {
+      this.annotLines.visible = false;
+      const last = points[points.length - 1];
+      if (last && Number.isFinite(last.x3)) {
+        const anchorTag = Number.isInteger(last.anchorIdx) && last.anchorIdx >= 0 ? `#${last.anchorIdx}` : '';
+        latestMeasure = `${last.label}${anchorTag}: (${last.x3.toFixed(2)}, ${last.y3.toFixed(2)}, ${last.z3.toFixed(2)})`;
+      }
+    }
+
+    if (latestMeasure !== this._lastMeasureText) {
+      this._lastMeasureText = latestMeasure;
+      this.onMeasure3D?.(latestMeasure);
+    }
+  }
+
+  _updateReadout() {
+    if (!this.readoutEl) return;
+    const engineTag = !this.isWebGL()
+      ? '2D·FB'
+      : this.hasLive468
+        ? '3D·468'
+        : 'CAN·468';
+    const modeTag =
+      this.mode === 'texture'
+        ? 'TEX'
+        : this.mode === 'clay'
+          ? 'CLAY'
+          : this.mode === 'wire'
+            ? 'WIRE'
+            : 'PTS';
+    this.readoutEl.textContent =
+      `${engineTag} ${modeTag} · Y ${this.smoothYaw.toFixed(1)}° · P ${this.smoothPitch.toFixed(1)}° · R ${this.smoothRoll.toFixed(1)}°`;
+  }
+
+  render(pose = null, gaze = null, sourceCanvas = null, srcW = 0, srcH = 0, tracking = null, annotations = null, frameTime = null) {
     const p = pose || this.lastPose;
     const g = gaze || this.lastGaze;
     this.lastPose = p;
@@ -425,215 +1512,127 @@ export class Face3DRenderer {
     if (tracking !== null) this.lastTracking = tracking;
     if (annotations !== null) this.lastAnnotations = annotations;
 
-    if (sourceCanvas && srcW > 0 && srcH > 0) {
-      this._updateTexture(sourceCanvas, srcW, srcH, this.lastTracking);
-    }
-
     this.smoothYaw += ((p.yaw || 0) - this.smoothYaw) * 0.25;
     this.smoothPitch += ((p.pitch || 0) - this.smoothPitch) * 0.25;
     this.smoothRoll += ((p.roll || 0) - this.smoothRoll) * 0.25;
 
-    const ctx = this.ctx;
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    ctx.clearRect(0, 0, cw, ch);
+    if (sourceCanvas && srcW > 0 && srcH > 0) {
+      this._updateTexture(sourceCanvas, srcW, srcH, this.lastTracking, frameTime);
+    }
 
-    // Deep studio vignette background
-    const bg = ctx.createRadialGradient(cw * 0.5, ch * 0.45, Math.min(cw, ch) * 0.08, cw * 0.5, ch * 0.5, Math.max(cw, ch) * 0.65);
-    bg.addColorStop(0, '#0c1c2c');
-    bg.addColorStop(1, '#040a10');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, cw, ch);
-
-    const scale = Math.min(cw, ch) * 0.36 * this.view.zoom;
-    const headRx = degToRad(this.smoothPitch);
-    const headRy = degToRad(this.smoothYaw);
-    const headRz = degToRad(this.smoothRoll);
-
-    const transform3d = (pt) => {
-      const local = rotatePoint(pt, headRx, headRy, headRz);
-      return rotatePoint(local, this.view.orbitX, this.view.orbitY, 0);
-    };
-    const project3d = (pt) => projectPoint(transform3d(pt), cw, ch, scale);
-
-    // Subtle orbit reference ring
-    ctx.strokeStyle = 'rgba(130, 165, 184, 0.14)';
-    ctx.lineWidth = Math.max(0.8, dpr * 0.75);
-    ctx.beginPath();
-    ctx.arc(cw * 0.5, ch * 0.5, Math.min(cw, ch) * 0.43, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Subtle back skull wireframe
-    ctx.lineWidth = Math.max(0.65, 0.75 * dpr);
-    ctx.strokeStyle = hexAlpha(this.accentHex, this.hasTexture ? 0.13 : 0.24);
-    for (const ring of this.backRings) {
-      ctx.beginPath();
-      for (let i = 0; i < ring.length; i++) {
-        const pr = project3d(ring[i]);
-        if (i === 0) ctx.moveTo(pr.x, pr.y);
-        else ctx.lineTo(pr.x, pr.y);
+    const lm468 = this.lastTracking?.faceLandmarks468;
+    if (lm468 && lm468.length >= 468 * 3) {
+      const w = srcW > 0 ? srcW : this.lastSrcSize.w;
+      const h = srcH > 0 ? srcH : this.lastSrcSize.h;
+      this._updateGeometryFromLandmarks(lm468, w, h, this.lastCropRect);
+      if (this.headGroup) {
+        this.headGroup.rotation.set(0, 0, 0);
       }
-      ctx.stroke();
-    }
-
-    // Transform all relief mesh vertices
-    const transformed = this.vertices.map((v) => {
-      const w3 = transform3d([v.x, v.y, v.z]);
-      const p2 = projectPoint(w3, cw, ch, scale);
-      return { wx: w3[0], wy: w3[1], wz: w3[2], x: p2.x, y: p2.y, u: v.u, v: v.v };
-    });
-
-    // Painter's algorithm sort triangles back-to-front
-    const light = [0.28, -0.35, 0.90];
-    const lightLen = Math.hypot(light[0], light[1], light[2]);
-    const lx = light[0] / lightLen;
-    const ly = light[1] / lightLen;
-    const lz = light[2] / lightLen;
-
-    const sortedTris = [];
-    for (const [ia, ib, ic] of this.tris) {
-      const a = transformed[ia];
-      const b = transformed[ib];
-      const c = transformed[ic];
-      const avgZ = (a.wz + b.wz + c.wz) / 3;
-
-      // Compute face normal for backface culling & Lambertian shading
-      const ux = b.wx - a.wx, uy = b.wy - a.wy, uz = b.wz - a.wz;
-      const vx = c.wx - a.wx, vy = c.wy - a.wy, vz = c.wz - a.wz;
-      const nx = uy * vz - uz * vy;
-      const ny = uz * vx - ux * vz;
-      const nz = ux * vy - uy * vx;
-      const nLen = Math.hypot(nx, ny, nz) || 1;
-      const ndotl = clamp((nx * lx + ny * ly + nz * lz) / nLen, -1, 1);
-
-      sortedTris.push({ a, b, c, avgZ, ndotl });
-    }
-    sortedTris.sort((t1, t2) => t1.avgZ - t2.avgZ);
-
-    for (const tri of sortedTris) {
-      const { a, b, c, ndotl } = tri;
-      if (this.hasTexture) {
-        drawTexturedTriangle(
-          ctx,
-          this.texCanvas,
-          a.u, a.v, b.u, b.v, c.u, c.v,
-          a.x, a.y, b.x, b.y, c.x, c.y
+    } else {
+      this._restoreCanonicalGeometry();
+      if (this.headGroup) {
+        // Apply estimated head pose rotation when no real 468-point mesh is active
+        this.headGroup.rotation.set(
+          degToRad(this.smoothPitch),
+          degToRad(this.smoothYaw),
+          degToRad(-this.smoothRoll),
+          'YXZ'
         );
-        // Subtle 3D shading overlay for sculpted depth
-        const shade = clamp((0.72 - ndotl) * 0.42, 0, 0.48);
-        if (shade > 0.02) {
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.lineTo(c.x, c.y);
-          ctx.closePath();
-          ctx.fillStyle = `rgba(3, 10, 18, ${shade.toFixed(3)})`;
-          ctx.fill();
-        }
-      } else {
-        // Fallback sculpted shaded mesh when no image is loaded yet
-        const bVal = Math.round(clamp(48 + ndotl * 64, 18, 125));
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.lineTo(c.x, c.y);
-        ctx.closePath();
-        ctx.fillStyle = `rgb(${Math.round(bVal * 0.55)}, ${Math.round(bVal * 0.78)}, ${Math.round(bVal * 1.05)})`;
-        ctx.fill();
-      }
-
-      if (this.showWireframe || !this.hasTexture) {
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.lineTo(c.x, c.y);
-        ctx.closePath();
-        ctx.strokeStyle = hexAlpha(this.accentHex, this.hasTexture ? 0.22 : 0.16);
-        ctx.lineWidth = Math.max(0.5, 0.55 * dpr);
-        ctx.stroke();
       }
     }
 
-    // Project custom user face annotation points & lines onto the 3D relief surface
-    if (this.lastAnnotations && this.lastAnnotations.visible !== false && this.lastCropRect && this.lastSrcSize.w > 0) {
-      const { points = [], lines = [] } = this.lastAnnotations;
-      const rect = this.lastCropRect;
-      const sw = this.lastSrcSize.w;
-      const sh = this.lastSrcSize.h;
-      const ptMap = new Map();
+    this._syncEyeAndGazeObjects(g);
+    this._syncAnnotations3D(this.lastAnnotations);
+    this._updateReadout();
+    this._requestRender();
+  }
 
-      for (const pt of points) {
-        const uNorm = (pt.x * sw - rect.sx) / rect.sw;
-        const vNorm = (pt.y * sh - rect.sy) / rect.sh;
-        const u = clamp(uNorm * 2 - 1, -1.25, 1.25);
-        const v = clamp(vNorm * 2 - 1, -1.25, 1.25);
-        const z = faceReliefZ(u, v) + 0.05;
-        const proj = project3d([u * 0.74, v * 0.92, z]);
-        ptMap.set(pt.id, proj);
+  exportOBJ(name = 'GazeFaceMesh') {
+    const pos = this.posArray && this.posArray.length >= CANONICAL_VERTEX_COUNT * 3
+      ? this.posArray
+      : CANONICAL_VERTICES;
+    const uvs = this.uvArray && this.uvArray.length >= CANONICAL_VERTEX_COUNT * 2
+      ? this.uvArray
+      : CANONICAL_UVS;
+
+    // Ensure up-to-date smooth vertex normals for OBJ export
+    let normals = null;
+    if (this.faceGeo?.attributes?.normal) {
+      this.faceGeo.computeVertexNormals();
+      normals = this.faceGeo.attributes.normal.array;
+    } else {
+      normals = new Float32Array(CANONICAL_VERTEX_COUNT * 3);
+      for (let i = 0; i < TRIANGULATION.length; i += 3) {
+        const a = TRIANGULATION[i] * 3;
+        const b = TRIANGULATION[i + 1] * 3;
+        const c = TRIANGULATION[i + 2] * 3;
+        const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+        const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        normals[a] += nx; normals[a + 1] += ny; normals[a + 2] += nz;
+        normals[b] += nx; normals[b + 1] += ny; normals[b + 2] += nz;
+        normals[c] += nx; normals[c + 1] += ny; normals[c + 2] += nz;
       }
-
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = Math.max(1.1, 1.4 * dpr);
-      for (const ln of lines) {
-        const pa = ptMap.get(ln.a);
-        const pb = ptMap.get(ln.b);
-        if (!pa || !pb) continue;
-        ctx.beginPath();
-        ctx.moveTo(pa.x, pa.y);
-        ctx.lineTo(pb.x, pb.y);
-        ctx.stroke();
-      }
-
-      for (const proj of ptMap.values()) {
-        ctx.fillStyle = '#facc15';
-        ctx.beginPath();
-        ctx.arc(proj.x, proj.y, Math.max(2.2, 2.8 * dpr), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#050d14';
-        ctx.lineWidth = Math.max(0.8, dpr * 0.9);
-        ctx.stroke();
+      for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+        const o = i * 3;
+        const len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
+        normals[o] /= len; normals[o + 1] /= len; normals[o + 2] /= len;
       }
     }
 
-    // Subtle eye reticles & live 3D gaze ray
-    const le = project3d(this.leftEyePt);
-    const re = project3d(this.rightEyePt);
-    const mid = [0, -0.14, 0.72];
-    const gx = clamp((g.dx || 0) * 1.45, -0.95, 0.95);
-    const gy = clamp((g.dy || 0) * 1.45, -0.75, 0.75);
-    const pMid = project3d(mid);
-    const pTip = project3d([mid[0] + gx, mid[1] + gy, mid[2] + 1.1]);
+    const lines = [
+      `# Gaze Overlay Studio 3D Face Mesh (${this.hasLive468 ? 'Live 468 Landmarks' : 'Canonical Model'})`,
+      `# Vertices: ${CANONICAL_VERTEX_COUNT} | Triangles: ${TRIANGULATION.length / 3}`,
+      `o ${name}`,
+    ];
 
-    const eyeDotR = Math.max(2.0, 2.6 * dpr);
-    ctx.fillStyle = hexAlpha(this.leftEyeHex, 0.85);
-    ctx.beginPath();
-    ctx.arc(le.x, le.y, eyeDotR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = hexAlpha(this.rightEyeHex, 0.85);
-    ctx.beginPath();
-    ctx.arc(re.x, re.y, eyeDotR, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = hexAlpha(this.vectorHex, 0.92);
-    ctx.lineWidth = Math.max(1.3, 1.8 * dpr);
-    ctx.beginPath();
-    ctx.moveTo(pMid.x, pMid.y);
-    ctx.lineTo(pTip.x, pTip.y);
-    ctx.stroke();
-
-    ctx.fillStyle = '#f59e0b';
-    ctx.beginPath();
-    ctx.arc(pTip.x, pTip.y, Math.max(2.2, 2.9 * dpr), 0, Math.PI * 2);
-    ctx.fill();
-
-    if (this.readoutEl) {
-      const tag = this.hasTexture ? 'TEX' : '3D';
-      this.readoutEl.textContent = `${tag} · Y ${this.smoothYaw.toFixed(1)}° · P ${this.smoothPitch.toFixed(1)}° · R ${this.smoothRoll.toFixed(1)}°`;
+    for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+      const o = i * 3;
+      lines.push(`v ${pos[o].toFixed(6)} ${pos[o + 1].toFixed(6)} ${pos[o + 2].toFixed(6)}`);
     }
+    for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+      const o = i * 2;
+      lines.push(`vt ${uvs[o].toFixed(6)} ${uvs[o + 1].toFixed(6)}`);
+    }
+    for (let i = 0; i < CANONICAL_VERTEX_COUNT; i++) {
+      const o = i * 3;
+      lines.push(`vn ${normals[o].toFixed(6)} ${normals[o + 1].toFixed(6)} ${normals[o + 2].toFixed(6)}`);
+    }
+    for (let i = 0; i < TRIANGULATION.length; i += 3) {
+      const a = TRIANGULATION[i] + 1;
+      const b = TRIANGULATION[i + 1] + 1;
+      const c = TRIANGULATION[i + 2] + 1;
+      lines.push(`f ${a}/${a}/${a} ${b}/${b}/${b} ${c}/${c}/${c}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  dispose() {
+    cancelAnimationFrame(this._frameId);
+    clearTimeout(this._frameId);
+    if (this.resizeObserver) this.resizeObserver.disconnect();
+    if (this.controls) this.controls.dispose();
+    if (this.faceGeo) this.faceGeo.dispose();
+    if (this.wireGeo) this.wireGeo.dispose();
+    if (this.gazeGeo) this.gazeGeo.dispose();
+    if (this.annotLineGeo) this.annotLineGeo.dispose();
+    if (this.annotDotGeo) this.annotDotGeo.dispose();
+    if (this.videoTex) this.videoTex.dispose();
+    if (this.pointSpriteTex) this.pointSpriteTex.dispose();
+    if (this.envRT) this.envRT.dispose();
+    if (this.matTexture) this.matTexture.dispose();
+    if (this.matClay) this.matClay.dispose();
+    if (this.matWireCore) this.matWireCore.dispose();
+    if (this.matHitProxy) this.matHitProxy.dispose();
+    if (this.matWire) this.matWire.dispose();
+    if (this.matPoints) this.matPoints.dispose();
+    if (this.renderer) this.renderer.dispose();
   }
 }
 
-// ---------- Realistic Image-Textured 3D Eye Model Renderer ----------
+// ---------- Realistic Image-Textured 3D Eye Model Renderer (Canvas 2D) ----------
 export class Eye3DRenderer {
   constructor(canvas, readoutEl = null) {
     this.canvas = canvas;
@@ -650,13 +1649,12 @@ export class Eye3DRenderer {
     this.lastBlink = false;
     this.hasTexture = false;
 
-    // Offscreen eye crop texture buffer
     this.eyeTex = document.createElement('canvas');
     this.eyeTex.width = 128;
     this.eyeTex.height = 128;
     this.eyeTexCtx = this.eyeTex.getContext('2d');
 
-    attachOrbitControls(canvas, this.view, () =>
+    attachOrbitControls2D(canvas, this.view, () =>
       this.render(this.lastGaze, this.lastEar, this.lastBlink)
     );
   }
@@ -753,7 +1751,6 @@ export class Eye3DRenderer {
       return projectPoint(orbited, cw, ch, scale, 3.8);
     };
 
-    // Realistic shaded eyeball sclera sphere
     const center = projectOrbit([0, 0, 0]);
     const sphereR = scale * 0.96;
 
@@ -774,7 +1771,6 @@ export class Eye3DRenderer {
     ctx.arc(center.x, center.y, sphereR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle anatomical scleral micro-veins around the outer rim
     ctx.save();
     ctx.beginPath();
     ctx.arc(center.x, center.y, sphereR, 0, Math.PI * 2);
@@ -795,7 +1791,6 @@ export class Eye3DRenderer {
       ctx.stroke();
     }
 
-    // Subtle latitude/longitude grid for 3D tracking feedback
     ctx.strokeStyle = hexAlpha(this.accentHex, 0.14);
     ctx.lineWidth = Math.max(0.6, 0.7 * dpr);
     for (let j = 0; j < 6; j++) {
@@ -814,7 +1809,6 @@ export class Eye3DRenderer {
       ctx.stroke();
     }
 
-    // Iris dome projected onto the front pole (+Z)
     const irisCenter = projectEye([0, 0, 0.92]);
     const irisPath = (radius, zDepth) => {
       ctx.beginPath();
@@ -829,18 +1823,15 @@ export class Eye3DRenderer {
     };
 
     if (irisCenter.z > -0.22) {
-      // Dark outer limbal ring base
       irisPath(0.46, 0.84);
       ctx.fillStyle = '#0f172a';
       ctx.fill();
 
-      // Clip inside iris and map the REAL video eye texture crop
       ctx.save();
       irisPath(0.43, 0.86);
       ctx.clip();
 
       if (this.hasTexture) {
-        // Compute projected iris axis endpoints to warp the live eye texture with perspective
         const pRight = projectEye([0.43, 0, 0.86]);
         const pDown = projectEye([0, 0.43, 0.86]);
         const ux = pRight.x - irisCenter.x;
@@ -852,7 +1843,6 @@ export class Eye3DRenderer {
         ctx.drawImage(this.eyeTex, -64, -64, 128, 128);
         ctx.restore();
 
-        // Subtle curved corneal glass tint & accent ring
         const corneaTint = ctx.createRadialGradient(
           irisCenter.x - sphereR * 0.08,
           irisCenter.y - sphereR * 0.08,
@@ -867,7 +1857,6 @@ export class Eye3DRenderer {
         ctx.fillStyle = corneaTint;
         ctx.fillRect(center.x - sphereR, center.y - sphereR, sphereR * 2, sphereR * 2);
       } else {
-        // Realistic procedural iris fallback when no frame is loaded yet
         const irisGrad = ctx.createRadialGradient(
           irisCenter.x,
           irisCenter.y,
@@ -884,20 +1873,17 @@ export class Eye3DRenderer {
         ctx.fillRect(center.x - sphereR, center.y - sphereR, sphereR * 2, sphereR * 2);
       }
 
-      // Dilating pupil core
       const pupilR = clamp(0.18 + (1 - this.smoothOpen) * 0.05, 0.13, 0.24);
       irisPath(pupilR, 0.92);
       ctx.fillStyle = this.hasTexture ? 'rgba(4, 8, 14, 0.82)' : '#04080e';
       ctx.fill();
       ctx.restore();
 
-      // Subtle glowing limbal border
       irisPath(0.43, 0.86);
       ctx.strokeStyle = hexAlpha(this.accentHex, 0.72);
       ctx.lineWidth = Math.max(1.0, 1.3 * dpr);
       ctx.stroke();
 
-      // Dual glossy corneal catchlights
       const spec1 = projectEye([-0.14, -0.14, 0.96]);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
       ctx.beginPath();
@@ -911,7 +1897,6 @@ export class Eye3DRenderer {
       ctx.fill();
     }
 
-    // Soft sphere vignette shadow for depth
     const rimShade = ctx.createRadialGradient(
       center.x - sphereR * 0.18,
       center.y - sphereR * 0.18,
@@ -927,7 +1912,6 @@ export class Eye3DRenderer {
     ctx.arc(center.x, center.y, sphereR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Curved upper & lower eyelids responding to EAR / blink
     const lidAmount = 1 - this.smoothOpen;
     if (lidAmount > 0.03) {
       const upperY = center.y - sphereR + lidAmount * sphereR * 1.15;
@@ -937,7 +1921,6 @@ export class Eye3DRenderer {
       lidGrad.addColorStop(1, '#0b1622');
       ctx.fillStyle = lidGrad;
 
-      // Upper eyelid curve
       ctx.beginPath();
       ctx.moveTo(center.x - sphereR - 6, center.y - sphereR - 6);
       ctx.lineTo(center.x + sphereR + 6, center.y - sphereR - 6);
@@ -946,7 +1929,6 @@ export class Eye3DRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Lower eyelid curve
       ctx.beginPath();
       ctx.moveTo(center.x - sphereR - 6, center.y + sphereR + 6);
       ctx.lineTo(center.x + sphereR + 6, center.y + sphereR + 6);
@@ -957,7 +1939,6 @@ export class Eye3DRenderer {
     }
     ctx.restore();
 
-    // Gaze direction ray protruding from pupil center
     const rayStart = projectEye([0, 0, 0.94]);
     const rayEnd = projectEye([0, 0, 1.92]);
     ctx.strokeStyle = this.vectorHex;
@@ -971,7 +1952,6 @@ export class Eye3DRenderer {
     ctx.arc(rayEnd.x, rayEnd.y, Math.max(2.5, 3.1 * dpr), 0, Math.PI * 2);
     ctx.fill();
 
-    // Outer orbital ring
     ctx.strokeStyle = hexAlpha(this.accentHex, 0.55);
     ctx.lineWidth = Math.max(1.0, 1.2 * dpr);
     ctx.beginPath();

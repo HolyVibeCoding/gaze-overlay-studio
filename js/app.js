@@ -1,28 +1,75 @@
+// Gaze Overlay Studio — main application orchestrator.
+// Delegates persistence (storage.js), annotations/3D raycast (annotations.js),
+// recording/exports (recording.js), and DOM helpers (ui.js).
+
 import {
   APP_CONFIG,
-  ACCENT_PRESETS,
   PERF_PRESETS,
   DEFAULT_SETTINGS,
-  getAccentPreset,
-  hexToRgb,
   normalizeHex,
-} from './config.js?v=1.3.0';
-import { KeyframeStore } from './keyframes.js?v=1.3.0';
-import { drawGazeOverlay } from './overlay.js?v=1.3.0';
-import { AutoGazeTracker } from './tracker.js?v=1.3.0';
-import { EyeDetailRenderer, MovementChartRenderer } from './telemetry.js?v=1.3.0';
-import { Face3DRenderer, Eye3DRenderer } from './models3d.js?v=1.3.0';
-import { DebugConsole } from './debugConsole.js?v=1.3.0';
-import { CanvasRecorder, triggerDownload } from './exporter.js?v=1.3.0';
-import { DemoScenePlayer, seedDemoKeyframes, DEMO_WIDTH, DEMO_HEIGHT } from './demo.js?v=1.3.0';
-import { createTranslator } from './i18n.js?v=1.3.0';
+} from './config.js';
+import { KeyframeStore } from './keyframes.js';
+import { drawGazeOverlay, GazeHeatmap } from './overlay.js';
+import { AutoGazeTracker } from './tracker.js';
+import { EyeDetailRenderer, MovementChartRenderer } from './telemetry.js';
+import { Face3DRenderer, Eye3DRenderer } from './models3d.js';
+import { DebugConsole } from './debugConsole.js';
+import { CanvasRecorder, triggerDownload } from './exporter.js';
+import { DemoScenePlayer, seedDemoKeyframes, DEMO_WIDTH, DEMO_HEIGHT } from './demo.js';
+import { createTranslator } from './i18n.js';
+import { createPWAController } from './pwa.js';
+import { loadSettings, saveSettings, clearSettings } from './storage.js';
+import {
+  serializeAnnotations,
+  persistAnnotations,
+  applyAnnotationsObject,
+  hydrateAnnotations,
+  resolveAnnotationsForFrame,
+  pushAnnotUndo,
+  popAnnotUndo,
+  clearAllAnnotations,
+  handleAnnot2DTap,
+  handleAnnot3DClick,
+} from './annotations.js';
+import {
+  renderCompositeRecordFrame,
+  exportPngSnapshot,
+  exportFaceMeshOBJ,
+  updateCodecMeta,
+  toggleRecording as runToggleRecording,
+  closeRecPreviewModal,
+} from './recording.js';
+import {
+  VALID_TABS,
+  collectElements,
+  formatTime,
+  showToast as showToastUI,
+  buildAccentPicker,
+  applyAccentColor as applyAccentColorUI,
+  setModels3dOpen as setModels3dOpenUI,
+  setFace3dExpanded as setFace3dExpandedUI,
+  setConsoleOpen as setConsoleOpenUI,
+  setActiveTab as setActiveTabUI,
+  setDrawerOpen as setDrawerOpenUI,
+  syncCameraOptionButtons,
+  syncTimelineUI,
+  updateKeyframeUI as updateKeyframeUIHelper,
+  updateAnnotButtons as updateAnnotButtonsUI,
+  updateAudioMeta as updateAudioMetaUI,
+  updatePwaStatusUI as updatePwaStatusHelper,
+  updateStatusPill as updateStatusPillUI,
+  updateDiagnosticsUI as updateDiagnosticsHelper,
+  applyTranslationsDOM,
+} from './ui.js';
 
 const FRAME_STEP = 1 / APP_CONFIG.defaultFps;
-const VALID_TABS = new Set(['tracking', 'performance', 'export', 'general']);
 const VALID_MODES = new Set(['auto', 'manual', 'keyframes']);
 const VALID_EYE_VIEWS = new Set(['both', 'left', 'right']);
 const VALID_INTERP = new Set(['smooth', 'linear', 'step']);
 const VALID_REC_SOURCES = new Set(['composite', 'camera']);
+const VALID_CAM_RES = new Set(['720p', '1080p']);
+const VALID_CAM_MODES = new Set(['clean', 'overlay', '3d']);
+const VALID_CAM_FACING = new Set(['user', 'environment']);
 const VALID_FILTERS = new Set(['one-euro', 'kalman', 'ema']);
 
 const CAL_POINTS = [
@@ -33,256 +80,10 @@ const CAL_POINTS = [
   { x: 0.84, y: 0.8 },
 ];
 
-let settingsCache = null;
-
-function loadSettings() {
-  if (settingsCache) return { ...settingsCache };
-  try {
-    let raw = localStorage.getItem(APP_CONFIG.storageKey);
-    if (!raw && Array.isArray(APP_CONFIG.legacyStorageKeys)) {
-      for (const k of APP_CONFIG.legacyStorageKeys) {
-        raw = localStorage.getItem(k);
-        if (raw) break;
-      }
-    }
-    if (!raw) {
-      settingsCache = { ...DEFAULT_SETTINGS };
-      return { ...settingsCache };
-    }
-    const parsed = JSON.parse(raw);
-    settingsCache = parsed && typeof parsed === 'object'
-      ? { ...DEFAULT_SETTINGS, ...parsed }
-      : { ...DEFAULT_SETTINGS };
-    return { ...settingsCache };
-  } catch {
-    settingsCache = { ...DEFAULT_SETTINGS };
-    return { ...settingsCache };
-  }
-}
-
-function saveSettings(partial) {
-  try {
-    if (!settingsCache) loadSettings();
-    settingsCache = { ...settingsCache, ...partial };
-    localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(settingsCache));
-  } catch {
-    // ignore quota / private browsing errors
-  }
-}
-
-function clearSettings() {
-  settingsCache = { ...DEFAULT_SETTINGS };
-  try {
-    localStorage.removeItem(APP_CONFIG.storageKey);
-    if (Array.isArray(APP_CONFIG.legacyStorageKeys)) {
-      for (const k of APP_CONFIG.legacyStorageKeys) localStorage.removeItem(k);
-    }
-  } catch {
-    // ignore
-  }
-}
-
 const initialSettings = loadSettings();
 const i18n = createTranslator(initialSettings.lang);
 const { t } = i18n;
-
-// DOM references
-const el = {
-  startScreen: document.getElementById('startScreen'),
-  startDropZone: document.getElementById('startDropZone'),
-  btnStartApp: document.getElementById('btnStartApp'),
-  btnStartDemo: document.getElementById('btnStartDemo'),
-  btnBrandHome: document.getElementById('btnBrandHome'),
-
-  video: document.getElementById('videoEl'),
-  cameraPreview: document.getElementById('cameraPreviewEl'),
-  overlayCanvas: document.getElementById('overlayCanvas'),
-  stageContainer: document.getElementById('stageContainer'),
-  emptyState: document.getElementById('emptyState'),
-  stageHud: document.getElementById('stageHud'),
-  hudTapPill: document.getElementById('hudTapPill'),
-  hudTrackingPill: document.getElementById('hudTrackingPill'),
-  recBadge: document.getElementById('recBadge'),
-  recTimer: document.getElementById('recTimer'),
-  toast: document.getElementById('toast'),
-
-  statusPill: document.getElementById('statusPill'),
-  statusText: document.getElementById('statusText'),
-  statusFps: document.getElementById('statusFps'),
-  statusErrFlag: document.getElementById('statusErrFlag'),
-
-  fileInput: document.getElementById('videoFileInput'),
-  btnLoadDemo: document.getElementById('btnLoadDemo'),
-  btnLoadDemoDrawer: document.getElementById('btnLoadDemoDrawer'),
-  btnLangToggle: document.getElementById('btnLangToggle'),
-  btnRecord: document.getElementById('btnRecord'),
-  recordLabel: document.getElementById('recordLabel'),
-  btnRecordDrawer: document.getElementById('btnRecordDrawer'),
-  recordDrawerLabel: document.getElementById('recordDrawerLabel'),
-  btnDrawerToggle: document.getElementById('btnDrawerToggle'),
-  btnDrawerClose: document.getElementById('btnDrawerClose'),
-  controlDrawer: document.getElementById('controlDrawer'),
-  drawerBackdrop: document.getElementById('drawerBackdrop'),
-
-  btnPrevFrame: document.getElementById('btnPrevFrame'),
-  btnPlayPause: document.getElementById('btnPlayPause'),
-  btnNextFrame: document.getElementById('btnNextFrame'),
-  iconPlay: document.getElementById('iconPlay'),
-  iconPause: document.getElementById('iconPause'),
-  currentTimeLabel: document.getElementById('currentTimeLabel'),
-  durationLabel: document.getElementById('durationLabel'),
-  timelineTrack: document.getElementById('timelineTrack'),
-  timelineProgress: document.getElementById('timelineProgress'),
-  timelinePlayhead: document.getElementById('timelinePlayhead'),
-  keyframeMarkers: document.getElementById('keyframeMarkers'),
-  btnTapEye: document.getElementById('btnTapEye'),
-  btnTapTarget: document.getElementById('btnTapTarget'),
-  btnTapPoint: document.getElementById('btnTapPoint'),
-  btnTapLine: document.getElementById('btnTapLine'),
-  btnAnnotUndo: document.getElementById('btnAnnotUndo'),
-  btnAnnotClear: document.getElementById('btnAnnotClear'),
-  btnStartRecordCam: document.getElementById('btnStartRecordCam'),
-  btnEmptyRecordCam: document.getElementById('btnEmptyRecordCam'),
-  btnFace3dWire: document.getElementById('btnFace3dWire'),
-  speedSelect: document.getElementById('speedSelect'),
-
-  eyeDetailCanvas: document.getElementById('eyeDetailCanvas'),
-  eyeCoordOverlay: document.getElementById('eyeCoordOverlay'),
-  eyeEngineTag: document.getElementById('eyeEngineTag'),
-  btnEyeBoth: document.getElementById('btnEyeBoth'),
-  btnEyeLeft: document.getElementById('btnEyeLeft'),
-  btnEyeRight: document.getElementById('btnEyeRight'),
-  btnDrawerEyeBoth: document.getElementById('btnDrawerEyeBoth'),
-  btnDrawerEyeLeft: document.getElementById('btnDrawerEyeLeft'),
-  btnDrawerEyeRight: document.getElementById('btnDrawerEyeRight'),
-  zoomRange: document.getElementById('zoomRange'),
-  zoomReadout: document.getElementById('zoomReadout'),
-  movementChartCanvas: document.getElementById('movementChartCanvas'),
-  valH: document.getElementById('valH'),
-  valV: document.getElementById('valV'),
-  valStateTag: document.getElementById('valStateTag'),
-  valConfTag: document.getElementById('valConfTag'),
-  valStabTag: document.getElementById('valStabTag'),
-  valLatTag: document.getElementById('valLatTag'),
-  chartScaleTag: document.getElementById('chartScaleTag'),
-
-  btnToggle3d: document.getElementById('btnToggle3d'),
-  models3dBody: document.getElementById('models3dBody'),
-  face3dCanvas: document.getElementById('face3dCanvas'),
-  face3dReadout: document.getElementById('face3dReadout'),
-  btnResetFace3d: document.getElementById('btnResetFace3d'),
-  eye3dCanvas: document.getElementById('eye3dCanvas'),
-  eye3dReadout: document.getElementById('eye3dReadout'),
-  btnResetEye3d: document.getElementById('btnResetEye3d'),
-
-  btnToggleConsole: document.getElementById('btnToggleConsole'),
-  consoleBody: document.getElementById('consoleBody'),
-  debugConsoleList: document.getElementById('debugConsoleList'),
-  btnConsolePause: document.getElementById('btnConsolePause'),
-  btnConsoleClear: document.getElementById('btnConsoleClear'),
-  btnConsoleCopy: document.getElementById('btnConsoleCopy'),
-  btnConsoleJson: document.getElementById('btnConsoleJson'),
-  btnConsoleTxt: document.getElementById('btnConsoleTxt'),
-
-  btnDrawerAuto: document.getElementById('btnDrawerAuto'),
-  btnDrawerManual: document.getElementById('btnDrawerManual'),
-  btnDrawerKeyframes: document.getElementById('btnDrawerKeyframes'),
-  autoStatusText: document.getElementById('autoStatusText'),
-  autoOptions: document.getElementById('autoOptions'),
-  perfModeSelect: document.getElementById('perfModeSelect'),
-  chkSkipPaused: document.getElementById('chkSkipPaused'),
-  chkShowFps: document.getElementById('chkShowFps'),
-  filterTypeSelect: document.getElementById('filterTypeSelect'),
-  gainXRange: document.getElementById('gainXRange'),
-  gainXReadout: document.getElementById('gainXReadout'),
-  gainYRange: document.getElementById('gainYRange'),
-  gainYReadout: document.getElementById('gainYReadout'),
-  deadzoneRange: document.getElementById('deadzoneRange'),
-  deadzoneReadout: document.getElementById('deadzoneReadout'),
-  smoothRange: document.getElementById('smoothRange'),
-  smoothReadout: document.getElementById('smoothReadout'),
-  tremorRange: document.getElementById('tremorRange'),
-  tremorReadout: document.getElementById('tremorReadout'),
-  driftRange: document.getElementById('driftRange'),
-  driftReadout: document.getElementById('driftReadout'),
-  chkInvertY: document.getElementById('chkInvertY'),
-  btnCalibrateCenter: document.getElementById('btnCalibrateCenter'),
-  btnCalibrate5pt: document.getElementById('btnCalibrate5pt'),
-  btnReseedCenter: document.getElementById('btnReseedCenter'),
-  btnClearCalibration: document.getElementById('btnClearCalibration'),
-  btnRetryWasm: document.getElementById('btnRetryWasm'),
-  btnClearTargetOverride: document.getElementById('btnClearTargetOverride'),
-
-  diagState: document.getElementById('diagState'),
-  diagEngine: document.getElementById('diagEngine'),
-  diagDelegate: document.getElementById('diagDelegate'),
-  diagWasm: document.getElementById('diagWasm'),
-  diagLatency: document.getElementById('diagLatency'),
-  diagConf: document.getElementById('diagConf'),
-  diagStab: document.getElementById('diagStab'),
-  diagErrorBox: document.getElementById('diagErrorBox'),
-  diagErrorText: document.getElementById('diagErrorText'),
-
-  chkShowVector: document.getElementById('chkShowVector'),
-  chkShowLabel: document.getElementById('chkShowLabel'),
-  chkShowReticles: document.getElementById('chkShowReticles'),
-  chkShowIpAxis: document.getElementById('chkShowIpAxis'),
-  chkShowEyelids: document.getElementById('chkShowEyelids'),
-  chkShowLandmarks: document.getElementById('chkShowLandmarks'),
-  chkShowFaceMesh: document.getElementById('chkShowFaceMesh'),
-  lineThicknessRange: document.getElementById('lineThicknessRange'),
-  lineThicknessReadout: document.getElementById('lineThicknessReadout'),
-  pointSizeRange: document.getElementById('pointSizeRange'),
-  pointSizeReadout: document.getElementById('pointSizeReadout'),
-  overlayOpacityRange: document.getElementById('overlayOpacityRange'),
-  overlayOpacityReadout: document.getElementById('overlayOpacityReadout'),
-  colLeftEye: document.getElementById('colLeftEye'),
-  colRightEye: document.getElementById('colRightEye'),
-  colLandmarks: document.getElementById('colLandmarks'),
-  colVector: document.getElementById('colVector'),
-  recSourceSelect: document.getElementById('recSourceSelect'),
-  chkAutoLoadRec: document.getElementById('chkAutoLoadRec'),
-  chkBurnTelemetry: document.getElementById('chkBurnTelemetry'),
-  chkCaptureAudio: document.getElementById('chkCaptureAudio'),
-  glowRange: document.getElementById('glowRange'),
-  reticleScaleRange: document.getElementById('reticleScaleRange'),
-
-  kfEyeCount: document.getElementById('kfEyeCount'),
-  kfTargetCount: document.getElementById('kfTargetCount'),
-  btnAddKeyframe: document.getElementById('btnAddKeyframe'),
-  btnDeleteKeyframe: document.getElementById('btnDeleteKeyframe'),
-  btnClearKeyframes: document.getElementById('btnClearKeyframes'),
-  btnExportJson: document.getElementById('btnExportJson'),
-  importJsonInput: document.getElementById('importJsonInput'),
-  interpSelect: document.getElementById('interpSelect'),
-
-  metaSource: document.getElementById('metaSource'),
-  metaRes: document.getElementById('metaRes'),
-  metaFps: document.getElementById('metaFps'),
-  metaTrackFps: document.getElementById('metaTrackFps'),
-  metaRec: document.getElementById('metaRec'),
-  metaAudio: document.getElementById('metaAudio'),
-
-  accentPicker: document.getElementById('accentPicker'),
-  customAccentColor: document.getElementById('customAccentColor'),
-  customAccentHex: document.getElementById('customAccentHex'),
-  customAccentRgb: document.getElementById('customAccentRgb'),
-  btnResetSettings: document.getElementById('btnResetSettings'),
-  githubRepoLink: document.getElementById('githubRepoLink'),
-
-  calModal: document.getElementById('calModal'),
-  calStepLabel: document.getElementById('calStepLabel'),
-  calTargetDot: document.getElementById('calTargetDot'),
-  btnCalCapture: document.getElementById('btnCalCapture'),
-  btnCalCancel: document.getElementById('btnCalCancel'),
-
-  recPreviewModal: document.getElementById('recPreviewModal'),
-  recPreviewVideo: document.getElementById('recPreviewVideo'),
-  recMetaText: document.getElementById('recMetaText'),
-  btnDownloadRecording: document.getElementById('btnDownloadRecording'),
-  btnCloseRecModal: document.getElementById('btnCloseRecModal'),
-  btnDismissRecModal: document.getElementById('btnDismissRecModal'),
-};
+const el = collectElements();
 
 const overlayCtx = el.overlayCanvas.getContext('2d');
 const keyframes = new KeyframeStore();
@@ -304,9 +105,9 @@ const chart = new MovementChartRenderer(
 
 const face3d = new Face3DRenderer(el.face3dCanvas, el.face3dReadout);
 const eye3d = new Eye3DRenderer(el.eye3dCanvas, el.eye3dReadout);
+const heatmap = new GazeHeatmap(96, 54);
 const debugConsole = new DebugConsole(el.debugConsoleList);
 
-// App state
 const state = {
   hasMedia: false,
   sourceType: 'none', // 'none' | 'video' | 'demo'
@@ -325,8 +126,18 @@ const state = {
   captureAudio: false,
   autoLoadRecording: true,
   recordSource: 'composite',
+  cameraResolution: '720p',
+  cameraCaptureMode: 'clean',
+  cameraFacing: 'user',
+  cameraStream: null,
+  cameraLastDetectTs: 0,
+  cameraLastVideoTime: -1,
+  cameraFrameSeq: 0,
+  pwaInstalled: false,
+  pwaOnline: true,
   consoleOpen: false,
   models3dOpen: true,
+  face3dExpanded: false,
   calStep: -1,
   calSamples: [],
   isCameraRecording: false,
@@ -347,6 +158,9 @@ const state = {
   forceRender: true,
   lastDragSeedTs: 0,
   detectTimer: null,
+  // Adaptive detection frequency state
+  adaptiveIntervalMs: PERF_PRESETS.balanced.intervalMs,
+  avgDetectLatencyMs: 0,
   fpsFrames: 0,
   fpsLastTs: performance.now(),
   trackFrames: 0,
@@ -360,89 +174,106 @@ const state = {
 
 const rawFrameCanvas = document.createElement('canvas');
 const rawFrameCtx = rawFrameCanvas.getContext('2d');
-
 const recordCanvas = document.createElement('canvas');
 const recordCtx = recordCanvas.getContext('2d');
 
-function buildAccentPicker() {
-  if (!el.accentPicker) return;
-  el.accentPicker.innerHTML = '';
-  for (const preset of ACCENT_PRESETS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'accent-swatch';
-    btn.setAttribute('data-accent', preset.id);
-    btn.setAttribute('title', t(preset.labelKey));
-    btn.setAttribute('aria-label', t(preset.labelKey));
-    btn.style.setProperty('--swatch-color', preset.hex);
-    btn.addEventListener('click', () => {
-      applyAccentColor(preset.id, true);
-      showToast(t('toastAccentChanged', { label: t(preset.labelKey) }));
-    });
-    el.accentPicker.appendChild(btn);
-  }
+// Convenience wrappers binding local singletons
+const showToast = (msg, ms = 3000) => showToastUI(el, state, msg, ms);
+const updateAnnotButtons = () => updateAnnotButtonsUI(el, state);
+const updateAudioMeta = () => updateAudioMetaUI(el, state, t);
+const updatePwaStatusUI = () => updatePwaStatusHelper(el, state, t);
+const updateStatusPill = (kind, text, engineText) => updateStatusPillUI(el, tracker, kind, text, engineText);
+const updateDiagnosticsUI = () => updateDiagnosticsHelper({ el, state, tracker, recorder, t });
+const updateKeyframeUI = () => updateKeyframeUIHelper(el, keyframes, getDuration());
+const setStartScreenVisible = (visible) => { el.startScreen.hidden = !visible; };
+const setActiveTab = (tab, persist = true) => setActiveTabUI(state, tab, persist);
+const setDrawerOpen = (open, tab = null) => setDrawerOpenUI(el, state, open, tab);
+const setModels3dOpen = (open, persist = true) => setModels3dOpenUI(el, state, open, persist);
+const setFace3dExpanded = (expanded) => setFace3dExpandedUI(el, state, face3d, t, expanded);
+const setConsoleOpen = (open, persist = true) => setConsoleOpenUI(el, state, open, persist);
+const applyAccentColor = (id, persist = false, customHex = null) =>
+  applyAccentColorUI({ el, state, eyeDetail, chart, face3d, eye3d, id, persist, customHex });
+
+const pwa = createPWAController({
+  onInstallChange: ({ isInstalled, isInstallable, isIOS }) => {
+    state.pwaInstalled = isInstalled;
+    const showBtn = !isInstalled && (isInstallable || isIOS);
+    if (el.btnInstallApp) el.btnInstallApp.hidden = !showBtn;
+    if (el.btnInstallAppDrawer) el.btnInstallAppDrawer.hidden = !showBtn;
+    updatePwaStatusUI();
+  },
+  onUpdateReady: (ready) => {
+    if (el.pwaUpdateBanner) el.pwaUpdateBanner.hidden = !ready;
+  },
+  onOnlineChange: (online) => {
+    state.pwaOnline = online;
+    updatePwaStatusUI();
+  },
+  onCacheVersion: (ver) => {
+    if (el.pwaCacheVal) el.pwaCacheVal.textContent = ver;
+  },
+});
+
+// Adaptive detection scheduler adjusting interval inside the preset's [min, max] bounds
+function resetAdaptiveDetection(mode = state.perfMode) {
+  const preset = PERF_PRESETS[mode] || PERF_PRESETS.balanced;
+  state.adaptiveIntervalMs = preset.intervalMs;
+  state.avgDetectLatencyMs = 0;
+  updateAdaptiveReadout();
 }
 
-function applyAccentColor(id, persist = false, customHex = null) {
-  const nextHex = customHex ? normalizeHex(customHex, state.customAccentHex) : state.customAccentHex;
-  state.customAccentHex = nextHex;
-  const preset = getAccentPreset(id, nextHex);
-  state.accentColor = preset.id;
-  state.accentHex = preset.hex;
+function updateAdaptiveDetection(latencyMs, preset) {
+  const lat = Number.isFinite(latencyMs) && latencyMs > 0 ? latencyMs : 0;
+  state.avgDetectLatencyMs = state.avgDetectLatencyMs > 0
+    ? state.avgDetectLatencyMs * 0.72 + lat * 0.28
+    : lat;
 
-  const root = document.documentElement.style;
-  root.setProperty('--accent', preset.hex);
-  root.setProperty('--accent-strong', preset.strong);
-  root.setProperty('--accent-dim', preset.dim);
-  root.setProperty('--accent-border', preset.border);
-  root.setProperty('--accent-glow', preset.glow);
+  const minMs = preset.minIntervalMs ?? Math.round(preset.intervalMs * 0.75);
+  const maxMs = preset.maxIntervalMs ?? Math.round(preset.intervalMs * 2.0);
+  const budget = preset.targetBudgetMs ?? 20;
 
-  eyeDetail.setAccentColor(preset.hex);
-  chart.setAccentColor(preset.hex);
-  face3d.setColors({
-    accent: preset.hex,
-    leftEye: el.colLeftEye?.value,
-    rightEye: el.colRightEye?.value,
-    vector: el.colVector?.value,
-  });
-  eye3d.setColors({ accent: preset.hex, vector: el.colVector?.value });
-
-  if (el.customAccentColor) el.customAccentColor.value = preset.hex;
-  if (el.customAccentHex) el.customAccentHex.value = preset.hex;
-  if (el.customAccentRgb) {
-    const { r, g, b } = hexToRgb(preset.hex);
-    el.customAccentRgb.textContent = `${r},${g},${b}`;
+  if (state.avgDetectLatencyMs > budget * 1.18) {
+    state.adaptiveIntervalMs = Math.min(maxMs, state.adaptiveIntervalMs * 1.18 + 2);
+  } else if (state.avgDetectLatencyMs < budget * 0.72) {
+    state.adaptiveIntervalMs = Math.max(minMs, state.adaptiveIntervalMs * 0.90);
   }
+  updateAdaptiveReadout();
+}
 
-  document.querySelectorAll('.accent-swatch').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-accent') === preset.id);
-  });
+function updateAdaptiveReadout() {
+  if (!el.diagAdaptInterval) return;
+  const ms = Math.max(1, Math.round(state.adaptiveIntervalMs));
+  const hz = Math.round(1000 / ms);
+  el.diagAdaptInterval.textContent = `${hz} Hz · ${ms}ms`;
+}
 
-  if (persist) saveSettings({ accentColor: preset.id, customAccentHex: state.customAccentHex });
+function setShowHeatmap(enabled, persist = true) {
+  const on = Boolean(enabled);
+  if (el.chkShowHeatmap) el.chkShowHeatmap.checked = on;
+  if (el.btnHeatmapQuick) {
+    el.btnHeatmapQuick.classList.toggle('active', on);
+    el.btnHeatmapQuick.setAttribute('aria-pressed', String(on));
+  }
+  if (persist) saveSettings({ showHeatmap: on });
   state.forceRender = true;
 }
 
-function setModels3dOpen(open, persist = true) {
-  state.models3dOpen = Boolean(open);
-  if (el.models3dBody) el.models3dBody.hidden = !state.models3dOpen;
-  if (el.btnToggle3d) {
-    el.btnToggle3d.setAttribute('aria-expanded', String(state.models3dOpen));
-    const caret = el.btnToggle3d.querySelector('.aux-caret');
-    if (caret) caret.textContent = state.models3dOpen ? '▾' : '▸';
-  }
-  if (persist) saveSettings({ models3dOpen: state.models3dOpen });
-  state.forceRender = true;
+function setCameraResolution(res) {
+  state.cameraResolution = VALID_CAM_RES.has(res) ? res : '720p';
+  saveSettings({ cameraResolution: state.cameraResolution });
+  syncCameraOptionButtons(state);
 }
 
-function setConsoleOpen(open, persist = true) {
-  state.consoleOpen = Boolean(open);
-  if (el.consoleBody) el.consoleBody.hidden = !state.consoleOpen;
-  if (el.btnToggleConsole) {
-    el.btnToggleConsole.setAttribute('aria-expanded', String(state.consoleOpen));
-    const caret = el.btnToggleConsole.querySelector('.aux-caret');
-    if (caret) caret.textContent = state.consoleOpen ? '▾' : '▸';
-  }
-  if (persist) saveSettings({ consoleOpen: state.consoleOpen });
+function setCameraCaptureMode(mode) {
+  state.cameraCaptureMode = VALID_CAM_MODES.has(mode) ? mode : 'clean';
+  saveSettings({ cameraCaptureMode: state.cameraCaptureMode });
+  syncCameraOptionButtons(state);
+}
+
+function setCameraFacing(facing) {
+  state.cameraFacing = VALID_CAM_FACING.has(facing) ? facing : 'user';
+  saveSettings({ cameraFacing: state.cameraFacing });
+  syncCameraOptionButtons(state);
 }
 
 function applySettingsToUI(settings) {
@@ -454,7 +285,12 @@ function applySettingsToUI(settings) {
   state.captureAudio = Boolean(settings.captureAudio);
   state.autoLoadRecording = Boolean(settings.autoLoadRecording);
   state.recordSource = VALID_REC_SOURCES.has(settings.recordSource) ? settings.recordSource : DEFAULT_SETTINGS.recordSource;
+  state.cameraResolution = VALID_CAM_RES.has(settings.cameraResolution) ? settings.cameraResolution : DEFAULT_SETTINGS.cameraResolution;
+  state.cameraCaptureMode = VALID_CAM_MODES.has(settings.cameraCaptureMode) ? settings.cameraCaptureMode : DEFAULT_SETTINGS.cameraCaptureMode;
+  state.cameraFacing = VALID_CAM_FACING.has(settings.cameraFacing) ? settings.cameraFacing : DEFAULT_SETTINGS.cameraFacing;
   state.activeTab = VALID_TABS.has(settings.activeTab) ? settings.activeTab : DEFAULT_SETTINGS.activeTab;
+
+  resetAdaptiveDetection(state.perfMode);
 
   el.colLeftEye.value = normalizeHex(settings.colorLeftEye, DEFAULT_SETTINGS.colorLeftEye);
   el.colRightEye.value = normalizeHex(settings.colorRightEye, DEFAULT_SETTINGS.colorRightEye);
@@ -521,6 +357,7 @@ function applySettingsToUI(settings) {
   el.chkShowEyelids.checked = settings.showEyelids !== false;
   el.chkShowLandmarks.checked = Boolean(settings.showLandmarks);
   el.chkShowFaceMesh.checked = Boolean(settings.showFaceMesh);
+  setShowHeatmap(Boolean(settings.showHeatmap), false);
 
   const lineThickness = Number.isFinite(Number(settings.lineThickness)) ? Number(settings.lineThickness) : DEFAULT_SETTINGS.lineThickness;
   const pointSize = Number.isFinite(Number(settings.pointSize)) ? Number(settings.pointSize) : DEFAULT_SETTINGS.pointSize;
@@ -557,65 +394,16 @@ function applySettingsToUI(settings) {
   setConsoleOpen(Boolean(settings.consoleOpen), false);
   setEyeView(state.eyeView, false);
   setActiveTab(state.activeTab, false);
+  syncCameraOptionButtons(state);
+  updateCodecMeta(el);
   updateAudioMeta();
   updateModeUI();
 }
 
-function init() {
-  document.querySelectorAll('[data-app-version]').forEach((node) => {
-    node.textContent = `v${APP_CONFIG.version}`;
-  });
-  if (el.githubRepoLink) {
-    el.githubRepoLink.href = APP_CONFIG.repoUrl;
-  }
-
-  buildAccentPicker();
-  applySettingsToUI(initialSettings);
-
-  el.metaRec.textContent = CanvasRecorder.isSupported()
-    ? (recorder.mimeType ? recorder.mimeType.split(';')[0] : 'Supported')
-    : 'Unsupported';
-
-  applyTranslations();
-  bindEvents();
-  updateKeyframeUI();
-  updateStatusPill('manual', t('statusIdle'), '—');
-
-  requestAnimationFrame(renderLoop);
-  scheduleDetectionLoop();
-}
-
 function applyTranslations() {
-  const lang = i18n.getLang();
-  el.btnLangToggle.textContent = lang.toUpperCase();
-
-  document.querySelectorAll('[data-lang]').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-lang') === lang);
-  });
-
-  document.querySelectorAll('[data-i18n]').forEach((node) => {
-    const key = node.getAttribute('data-i18n');
-    if (key) node.textContent = t(key);
-  });
-  document.querySelectorAll('[data-i18n-title]').forEach((node) => {
-    const key = node.getAttribute('data-i18n-title');
-    if (key) node.setAttribute('title', t(key));
-  });
-
-  // Update accent swatch tooltips
-  for (const preset of ACCENT_PRESETS) {
-    const btn = document.querySelector(`.accent-swatch[data-accent="${preset.id}"]`);
-    if (btn) {
-      btn.setAttribute('title', t(preset.labelKey));
-      btn.setAttribute('aria-label', t(preset.labelKey));
-    }
-  }
-
-  eyeDetail.setNoLockText(t('noEyeLock'));
-  chart.setPlaceholderText(t('chartPlaceholder'));
-  el.recordLabel.textContent = recorder.isRecording ? t('stop') : t('record');
-  el.recordDrawerLabel.textContent = recorder.isRecording ? t('stopRecording') : t('startRecording');
-
+  applyTranslationsDOM({ el, i18n, t, eyeDetail, chart, recorder });
+  updateCodecMeta(el);
+  updatePwaStatusUI();
   updateAudioMeta();
   updateModeUI();
   updateDiagnosticsUI();
@@ -632,39 +420,6 @@ function cycleLanguage() {
   const langs = APP_CONFIG.supportedLangs;
   const idx = langs.indexOf(i18n.getLang());
   setLanguage(langs[(idx + 1) % langs.length]);
-}
-
-function setStartScreenVisible(visible) {
-  el.startScreen.hidden = !visible;
-}
-
-function setActiveTab(tab, persist = true) {
-  const next = VALID_TABS.has(tab) ? tab : 'tracking';
-  state.activeTab = next;
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    const active = btn.getAttribute('data-tab') === next;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll('.tab-panel').forEach((panel) => {
-    panel.hidden = panel.getAttribute('data-panel') !== next;
-  });
-  if (persist) saveSettings({ activeTab: next });
-}
-
-function updateAudioMeta() {
-  if (el.metaAudio) {
-    el.metaAudio.textContent = state.captureAudio ? t('audioOn') : t('audioOff');
-  }
-}
-
-function showToast(msg, ms = 3000) {
-  el.toast.textContent = msg;
-  el.toast.hidden = false;
-  clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => {
-    el.toast.hidden = true;
-  }, ms);
 }
 
 function getDuration() {
@@ -701,10 +456,11 @@ function seekTo(timeSec) {
     state.needsFrameSync = true;
   }
   tracker.resetForSeek();
+  face3d.invalidateTexture();
   eyeDetail.reset();
   state.lastDetectTime = -1;
   state.forceRender = true;
-  syncTimelineUI(clamped, dur);
+  syncTimelineUI(el, clamped, dur);
   chart.markDirty();
 }
 
@@ -779,8 +535,7 @@ function loadVideoBlob(blobOrFile, displayName, autoToast = null) {
   }
 
   demoPlayer.pause();
-  const url = URL.createObjectURL(blobOrFile);
-  state.videoUrl = url;
+  state.videoUrl = URL.createObjectURL(blobOrFile);
   state.sourceType = 'video';
   state.sourceName = displayName || 'Recorded Clip';
   state.hasMedia = true;
@@ -796,12 +551,14 @@ function loadVideoBlob(blobOrFile, displayName, autoToast = null) {
 
   tracker.reset();
   tracker.seedEye(state.manualEye.x, state.manualEye.y);
+  face3d.invalidateTexture();
   eyeDetail.reset();
   keyframes.clear();
   chart.clear();
+  heatmap.clear();
 
   el.video.muted = !state.captureAudio;
-  el.video.src = url;
+  el.video.src = state.videoUrl;
   el.video.playbackRate = Number(el.speedSelect.value) || 1;
   el.video.load();
 
@@ -811,9 +568,7 @@ function loadVideoBlob(blobOrFile, displayName, autoToast = null) {
   el.metaSource.textContent = state.sourceName;
   el.btnClearTargetOverride.hidden = true;
 
-  if (state.trackingMode === 'auto') {
-    initAutoTracker();
-  }
+  if (state.trackingMode === 'auto') initAutoTracker();
   showToast(autoToast || t('toastLoadedFile', { name: state.sourceName }));
 }
 
@@ -847,10 +602,12 @@ function loadDemoClip() {
   tracker.seedEye(0.365, 0.425);
   state.manualEye = { x: 0.365, y: 0.425 };
   state.manualTarget = { x: 0.72, y: 0.34 };
+  face3d.invalidateTexture();
   eyeDetail.reset();
 
   seedDemoKeyframes(keyframes);
   chart.clear();
+  heatmap.clear();
   if (state.trackingMode === 'keyframes') {
     chart.rebuildFromKeyframes(keyframes, demoPlayer.duration);
   }
@@ -938,83 +695,6 @@ function setEyeView(mode, persist = true) {
   state.forceRender = true;
 }
 
-function updateStatusPill(cssKind, text, engineText) {
-  el.statusPill.className = `status-pill status-${cssKind}`;
-  el.statusText.textContent = text;
-  el.diagState.textContent = text;
-  if (engineText !== undefined) el.diagEngine.textContent = engineText;
-  el.statusErrFlag.hidden = !tracker.lastError;
-}
-
-function updateDiagnosticsUI() {
-  const wasmLabels = {
-    idle: t('wasmNotLoaded'),
-    loading: t('wasmLoading'),
-    ready: t('wasmReady'),
-    unavailable: t('wasmFailed'),
-  };
-  el.diagWasm.textContent = wasmLabels[tracker.mpStatus] || tracker.mpStatus;
-  el.diagDelegate.textContent = tracker.delegateUsed || '—';
-
-  if (tracker.lastError) {
-    el.diagErrorBox.hidden = false;
-    el.diagErrorText.textContent = tracker.lastError;
-    el.statusErrFlag.hidden = false;
-  } else {
-    el.diagErrorBox.hidden = true;
-    el.statusErrFlag.hidden = true;
-  }
-
-  if (recorder.isRecording) {
-    updateStatusPill('rec', t('statusRecording'));
-    return;
-  }
-
-  if (state.trackingMode === 'auto') {
-    if (tracker.mpStatus === 'loading') {
-      updateStatusPill('loading', t('statusLoading'), 'Initializing');
-    } else if (tracker.activeEngine === 'mediapipe') {
-      updateStatusPill('active', t('statusActive'), 'MediaPipe Dual-Eye');
-    } else if (tracker.activeEngine === 'optical-flow') {
-      updateStatusPill('fallback', t('statusFallback'), 'Optical Flow + Pupil');
-    } else {
-      updateStatusPill('fallback', t('statusStandby'), 'Optical Flow Ready');
-    }
-  } else if (state.trackingMode === 'keyframes') {
-    updateStatusPill('manual', t('statusKeyframes'), 'Interpolated KF');
-  } else {
-    updateStatusPill('manual', t('statusManual'), 'Direct Tap');
-  }
-}
-
-function updateAnnotButtons() {
-  const hasAny = state.annotations.points.length > 0 || state.annotations.lines.length > 0;
-  if (el.btnAnnotUndo) el.btnAnnotUndo.hidden = !hasAny;
-  if (el.btnAnnotClear) el.btnAnnotClear.hidden = !hasAny;
-}
-
-function findNearestAnnotPoint(x, y, maxDist = 0.036) {
-  let best = null;
-  let bestD = maxDist;
-  for (const pt of state.annotations.points) {
-    const d = Math.hypot(pt.x - x, pt.y - y);
-    if (d < bestD) {
-      bestD = d;
-      best = pt;
-    }
-  }
-  return best;
-}
-
-function pushAnnotUndo() {
-  state.annotHistory.push(JSON.stringify({
-    points: state.annotations.points,
-    lines: state.annotations.lines,
-    nextId: state.annotations.nextId,
-  }));
-  if (state.annotHistory.length > 40) state.annotHistory.shift();
-}
-
 function setTapTarget(target) {
   const valid = new Set(['eye', 'target', 'point', 'line']);
   state.tapTarget = valid.has(target) ? target : 'eye';
@@ -1025,41 +705,6 @@ function setTapTarget(target) {
   if (el.btnTapLine) el.btnTapLine.classList.toggle('active', state.tapTarget === 'line');
   updateModeUI();
   state.forceRender = true;
-}
-
-function updateKeyframeUI() {
-  el.kfEyeCount.textContent = String(keyframes.eye.length);
-  el.kfTargetCount.textContent = String(keyframes.target.length);
-
-  const dur = getDuration();
-  el.keyframeMarkers.innerHTML = '';
-  if (dur <= 0) return;
-
-  const frag = document.createDocumentFragment();
-  for (const kf of keyframes.eye) {
-    const m = document.createElement('span');
-    m.className = 'kf-diamond kf-eye';
-    m.style.left = `${(kf.t / dur) * 100}%`;
-    frag.appendChild(m);
-  }
-  for (const kf of keyframes.target) {
-    const m = document.createElement('span');
-    m.className = 'kf-diamond kf-target';
-    m.style.left = `${(kf.t / dur) * 100}%`;
-    frag.appendChild(m);
-  }
-  el.keyframeMarkers.appendChild(frag);
-}
-
-function syncTimelineUI(tSec, dur) {
-  el.currentTimeLabel.textContent = formatTime(tSec);
-  if (dur > 0) {
-    el.durationLabel.textContent = formatTime(dur);
-    const pct = Math.min(100, Math.max(0, (tSec / dur) * 100));
-    el.timelineProgress.style.width = `${pct}%`;
-    el.timelinePlayhead.style.left = `${pct}%`;
-    el.timelineTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
-  }
 }
 
 function mapPointerToCanvasNorm(e) {
@@ -1097,61 +742,8 @@ function handleCanvasTap(e, isDrag = false) {
   const nowTs = performance.now();
   const curTime = getCurrentTime();
 
-  // Custom face annotation POINT mode (tap to add, drag existing point to move)
-  if (state.tapTarget === 'point') {
-    if (!isDrag) {
-      const hit = findNearestAnnotPoint(pt.x, pt.y);
-      if (hit) {
-        pushAnnotUndo();
-        state.draggingAnnotPointId = hit.id;
-      } else {
-        pushAnnotUndo();
-        const id = state.annotations.nextId++;
-        state.annotations.points.push({ id, x: pt.x, y: pt.y, label: `P${id}` });
-        state.draggingAnnotPointId = id;
-        updateAnnotButtons();
-        showToast(t('toastPointAdded', { n: id }));
-      }
-      state.forceRender = true;
-    } else if (state.draggingAnnotPointId !== null) {
-      const p = state.annotations.points.find((item) => item.id === state.draggingAnnotPointId);
-      if (p) {
-        p.x = pt.x;
-        p.y = pt.y;
-        state.forceRender = true;
-      }
-    }
-    return;
-  }
-
-  // Custom face annotation LINE mode (tap two points to connect; snaps to existing points)
-  if (state.tapTarget === 'line') {
-    if (isDrag) return;
-    let targetPt = findNearestAnnotPoint(pt.x, pt.y);
-    if (!targetPt) {
-      pushAnnotUndo();
-      const id = state.annotations.nextId++;
-      targetPt = { id, x: pt.x, y: pt.y, label: `P${id}` };
-      state.annotations.points.push(targetPt);
-    }
-    if (state.pendingLinePointId === null) {
-      state.pendingLinePointId = targetPt.id;
-      showToast(t('toastLineSelectEnd', { p: targetPt.label }));
-    } else if (state.pendingLinePointId !== targetPt.id) {
-      const a = state.pendingLinePointId;
-      const b = targetPt.id;
-      const exists = state.annotations.lines.some((ln) => (ln.a === a && ln.b === b) || (ln.a === b && ln.b === a));
-      if (!exists) {
-        pushAnnotUndo();
-        state.annotations.lines.push({ a, b });
-        showToast(t('toastLineAdded'));
-      }
-      state.pendingLinePointId = null;
-    } else {
-      state.pendingLinePointId = null;
-    }
-    updateAnnotButtons();
-    state.forceRender = true;
+  if (state.tapTarget === 'point' || state.tapTarget === 'line') {
+    handleAnnot2DTap({ state, pt, isDrag, t, showToast, updateAnnotButtons });
     return;
   }
 
@@ -1196,98 +788,7 @@ function handleCanvasTap(e, isDrag = false) {
   state.forceRender = true;
 }
 
-function setDrawerOpen(open, tab = null) {
-  if (tab) setActiveTab(tab);
-  el.controlDrawer.hidden = !open;
-  el.btnDrawerToggle.setAttribute('aria-expanded', String(open));
-  const isCompact = window.innerWidth <= 1024;
-  el.drawerBackdrop.hidden = !(open && isCompact);
-}
-
-function renderCompositeRecordFrame() {
-  const vw = el.overlayCanvas.width;
-  const vh = el.overlayCanvas.height;
-  if (!vw || !vh) return;
-
-  const includeDock = el.chkBurnTelemetry.checked;
-  const dockH = includeDock ? Math.round(vh * 0.27) : 0;
-  const totalW = vw;
-  const totalH = vh + dockH;
-
-  if (recordCanvas.width !== totalW || recordCanvas.height !== totalH) {
-    recordCanvas.width = totalW;
-    recordCanvas.height = totalH;
-  }
-
-  recordCtx.fillStyle = '#050d14';
-  recordCtx.fillRect(0, 0, totalW, totalH);
-  recordCtx.drawImage(el.overlayCanvas, 0, 0, vw, vh);
-
-  if (!includeDock) return;
-
-  const dockY = vh;
-  recordCtx.fillStyle = '#081521';
-  recordCtx.fillRect(0, dockY, totalW, dockH);
-  recordCtx.strokeStyle = 'rgba(148,200,224,0.2)';
-  recordCtx.lineWidth = 1;
-  recordCtx.beginPath();
-  recordCtx.moveTo(0, dockY + 0.5);
-  recordCtx.lineTo(totalW, dockY + 0.5);
-  recordCtx.stroke();
-
-  const pad = Math.round(totalH * 0.014);
-  const headerH = Math.round(dockH * 0.19);
-  const innerH = dockH - pad * 2 - headerH;
-  const leftW = Math.round(totalW * 0.30);
-  const rightX = pad + leftW + pad;
-  const rightW = totalW - rightX - pad;
-
-  recordCtx.fillStyle = '#0b1c2c';
-  recordCtx.fillRect(pad, dockY + pad, leftW, headerH);
-  recordCtx.fillStyle = state.accentHex;
-  recordCtx.font = `700 ${Math.max(10, Math.round(headerH * 0.45))}px "JetBrains Mono", monospace`;
-  recordCtx.textBaseline = 'middle';
-  recordCtx.fillText(t('eyeDetail').toUpperCase(), pad + 8, dockY + pad + headerH * 0.5);
-  if (el.eyeDetailCanvas.width > 0 && el.eyeDetailCanvas.height > 0) {
-    recordCtx.drawImage(el.eyeDetailCanvas, pad, dockY + pad + headerH, leftW, innerH);
-  }
-
-  recordCtx.fillStyle = '#0b1c2c';
-  recordCtx.fillRect(rightX, dockY + pad, rightW, headerH);
-  recordCtx.fillStyle = state.accentHex;
-  recordCtx.fillText(t('eyeMovement').toUpperCase(), rightX + 8, dockY + pad + headerH * 0.5);
-  if (el.movementChartCanvas.width > 0 && el.movementChartCanvas.height > 0) {
-    recordCtx.drawImage(el.movementChartCanvas, rightX, dockY + pad + headerH, rightW, innerH);
-  }
-}
-
-function setRecordingUI(active) {
-  el.btnRecord.classList.toggle('recording', active);
-  el.btnRecordDrawer.classList.toggle('recording', active);
-  el.recordLabel.textContent = active ? t('stop') : t('record');
-  el.recordDrawerLabel.textContent = active ? t('stopRecording') : t('startRecording');
-  el.recBadge.hidden = !active;
-  updateDiagnosticsUI();
-}
-
-function closeRecPreviewModal() {
-  el.recPreviewModal.hidden = true;
-  el.recPreviewVideo.pause();
-}
-
-function cleanupCameraPreview() {
-  state.isCameraRecording = false;
-  el.cameraPreview.classList.remove('camera-active');
-  el.cameraPreview.hidden = true;
-  const stream = el.cameraPreview.srcObject;
-  if (stream && typeof stream.getTracks === 'function') {
-    for (const track of stream.getTracks()) {
-      try { track.stop(); } catch {}
-    }
-  }
-  el.cameraPreview.srcObject = null;
-}
-
+// 5-Point Calibration
 function updateCalDot() {
   const pt = CAL_POINTS[state.calStep] || CAL_POINTS[0];
   el.calStepLabel.textContent = `${state.calStep + 1} / ${CAL_POINTS.length}`;
@@ -1347,115 +848,25 @@ function captureCalibrationPoint() {
   showToast(t('toastCalStep', { n: state.calStep + 1 }));
 }
 
-async function toggleRecording() {
-  if (!CanvasRecorder.isSupported()) {
-    showToast(t('toastRecUnsupported'), 4000);
-    return;
-  }
-
-  // STOP active recording
-  if (recorder.isRecording) {
-    const result = await recorder.stop();
-    cleanupCameraPreview();
-    setRecordingUI(false);
-
-    if (result && result.blob.size > 0) {
-      if (state.recordedUrl) URL.revokeObjectURL(state.recordedUrl);
-      const ext = result.mime.includes('mp4') ? 'mp4' : 'webm';
-      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      state.recordedBlob = result.blob;
-      state.recordedFilename = `gaze-capture-${ts}.${ext}`;
-      state.recordedUrl = URL.createObjectURL(result.blob);
-
-      // Instant Auto-Ingest into tracking workspace when enabled
-      if (state.autoLoadRecording) {
-        loadVideoBlob(result.blob, state.recordedFilename, t('toastRecAutoLoaded'));
-      }
-
-      // Single clean Save/Download modal preview
-      el.recPreviewVideo.src = state.recordedUrl;
-      const mb = (result.blob.size / (1024 * 1024)).toFixed(2);
-      el.recMetaText.textContent = `${state.recordedFilename} · ${mb} MB · ${result.mime.split(';')[0]}${result.hasAudio ? ' · Audio' : ''}`;
-      el.recPreviewModal.hidden = false;
-    } else {
-      showToast(t('toastRecEmpty'));
-    }
-    return;
-  }
-
-  // START Live Camera recording
-  if (state.recordSource === 'camera') {
-    if (!CanvasRecorder.isCameraSupported()) {
-      showToast(t('toastCameraUnsupported'), 4000);
-      return;
-    }
-    try {
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: state.captureAudio,
-        });
-      } catch (audioErr) {
-        if (!state.captureAudio) throw audioErr;
-        // Graceful fallback to video-only camera capture if mic is denied
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
-      }
-
-      el.cameraPreview.srcObject = stream;
-      el.cameraPreview.hidden = false;
-      el.cameraPreview.classList.add('camera-active');
-      await el.cameraPreview.play().catch(() => {});
-      setStartScreenVisible(false);
-      el.emptyState.hidden = true;
-      el.stageHud.hidden = false;
-      state.isCameraRecording = true;
-
-      recorder.startStream(stream, {
-        onError: (err) => {
-          cleanupCameraPreview();
-          setRecordingUI(false);
-          showToast(t('toastRecError', { err: err?.message || String(err) }), 4500);
-        },
-      });
-      setRecordingUI(true);
-      showToast(recorder.hasAudio ? t('toastRecStartedAudio') : t('toastRecStarted'));
-    } catch (err) {
-      cleanupCameraPreview();
-      setRecordingUI(false);
-      showToast(t('toastCameraError', { err: err?.message || String(err) }), 4500);
-    }
-    return;
-  }
-
-  // START Composite Canvas recording
-  if (!state.hasMedia) {
-    showToast(t('toastRecNoMedia'));
-    return;
-  }
-
-  try {
-    state.forceRender = true;
-    renderCompositeRecordFrame();
-    el.video.muted = !state.captureAudio;
-    recorder.start(recordCanvas, APP_CONFIG.defaultFps, {
-      audioEl: state.sourceType === 'video' && state.captureAudio ? el.video : null,
-      onError: (err) => {
-        setRecordingUI(false);
-        showToast(t('toastRecError', { err: err?.message || String(err) }), 4500);
-      },
-    });
-    setRecordingUI(true);
-    if (isPaused()) togglePlayPause();
-    showToast(recorder.hasAudio ? t('toastRecStartedAudio') : t('toastRecStarted'));
-  } catch (err) {
-    setRecordingUI(false);
-    showToast(t('toastRecError', { err: err.message }), 4000);
-  }
-}
+const toggleRecording = () =>
+  runToggleRecording({
+    el,
+    state,
+    recorder,
+    tracker,
+    heatmap,
+    rawFrameCanvas,
+    recordCanvas,
+    recordCtx,
+    t,
+    showToast,
+    setStartScreenVisible,
+    initAutoTracker,
+    loadVideoBlob,
+    isPaused,
+    togglePlayPause,
+    updateDiagnosticsUI,
+  });
 
 function resetAllSettings() {
   clearSettings();
@@ -1473,7 +884,6 @@ function bindEvents() {
   el.btnStartDemo.addEventListener('click', loadDemoClip);
   el.btnBrandHome.addEventListener('click', () => setStartScreenVisible(true));
 
-  // Drag & drop on start screen card
   if (el.startDropZone) {
     el.startDropZone.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -1490,18 +900,15 @@ function bindEvents() {
     });
   }
 
-  // Drawer tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => setActiveTab(btn.getAttribute('data-tab')));
   });
 
-  // Language buttons
   el.btnLangToggle.addEventListener('click', cycleLanguage);
   document.querySelectorAll('[data-lang]').forEach((btn) => {
     btn.addEventListener('click', () => setLanguage(btn.getAttribute('data-lang')));
   });
 
-  // File input & stage drag-and-drop
   el.fileInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (file) loadLocalVideo(file);
@@ -1523,7 +930,6 @@ function bindEvents() {
 
   el.statusPill.addEventListener('click', () => setDrawerOpen(true, 'performance'));
 
-  // Video lifecycle
   el.video.addEventListener('loadedmetadata', () => {
     const { w, h } = getSourceDims();
     el.metaRes.textContent = w && h ? `${w}×${h}` : '—';
@@ -1536,11 +942,13 @@ function bindEvents() {
     state.lastDetectTime = -1;
     state.needsFrameSync = true;
     state.forceRender = true;
+    face3d.invalidateTexture();
     chart.markDirty();
   });
   el.video.addEventListener('seeked', () => {
     state.needsFrameSync = true;
     state.forceRender = true;
+    face3d.invalidateTexture();
     chart.markDirty();
   });
   el.video.addEventListener('play', () => {
@@ -1550,16 +958,15 @@ function bindEvents() {
   el.video.addEventListener('pause', updatePlayButtonIcon);
   el.video.addEventListener('ended', updatePlayButtonIcon);
 
-  // Mode buttons
   el.btnDrawerAuto.addEventListener('click', () => setTrackingMode('auto'));
   el.btnDrawerManual.addEventListener('click', () => setTrackingMode('manual'));
   el.btnDrawerKeyframes.addEventListener('click', () => setTrackingMode('keyframes'));
   el.btnRetryWasm.addEventListener('click', () => initAutoTracker(true));
 
-  // Performance controls
   el.perfModeSelect.addEventListener('change', () => {
-    state.perfMode = el.perfModeSelect.value;
+    state.perfMode = PERF_PRESETS[el.perfModeSelect.value] ? el.perfModeSelect.value : 'balanced';
     saveSettings({ perfMode: state.perfMode });
+    resetAdaptiveDetection(state.perfMode);
     const preset = PERF_PRESETS[state.perfMode];
     showToast(t('toastPerfMode', { label: preset ? t(preset.labelKey) : state.perfMode }));
   });
@@ -1574,7 +981,7 @@ function bindEvents() {
     saveSettings({ showFps: state.showFps });
   });
 
-  // Precision tuning controls (independent H/V gain, deadzone, Kalman smoothing)
+  // Precision tuning
   el.gainXRange.addEventListener('input', () => {
     const gx = Number(el.gainXRange.value);
     tracker.setGainX(gx);
@@ -1667,7 +1074,7 @@ function bindEvents() {
     showToast(t('toastTargetCleared'));
   });
 
-  // Custom accent color picker (HEX / RGB)
+  // Accent picker
   el.customAccentColor.addEventListener('input', () => {
     applyAccentColor('custom', true, el.customAccentColor.value);
   });
@@ -1676,19 +1083,32 @@ function bindEvents() {
     applyAccentColor('custom', true, norm);
   });
 
-  // 3D models panel & reset view
+  // 3D models controls & raycast hooks
   el.btnToggle3d.addEventListener('click', () => setModels3dOpen(!state.models3dOpen));
   el.btnResetFace3d.addEventListener('click', () => face3d.resetView());
   el.btnResetEye3d.addEventListener('click', () => eye3d.resetView());
-  if (el.btnFace3dWire) {
-    el.btnFace3dWire.addEventListener('click', () => {
-      const next = !face3d.showWireframe;
-      face3d.setWireframe(next);
-      el.btnFace3dWire.classList.toggle('active', next);
+  document.querySelectorAll('.face3d-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.getAttribute('data-face-mode');
+      face3d.setMode(mode);
+      document.querySelectorAll('.face3d-mode-btn').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
     });
+  });
+  if (el.btnExpandFace3d) {
+    el.btnExpandFace3d.addEventListener('click', () => setFace3dExpanded(!state.face3dExpanded));
   }
+  face3d.setOnSurfaceClick((payload) => {
+    handleAnnot3DClick({ state, payload, t, showToast, updateAnnotButtons });
+  });
+  face3d.setOnMeasure3D((text) => {
+    if (!el.face3dMeasureBadge) return;
+    el.face3dMeasureBadge.textContent = text || '';
+    el.face3dMeasureBadge.hidden = !text;
+  });
 
-  // Debug console controls
+  // Debug console
   el.btnToggleConsole.addEventListener('click', () => setConsoleOpen(!state.consoleOpen));
   el.btnConsolePause.addEventListener('click', () => {
     const next = !debugConsole.isPaused();
@@ -1709,7 +1129,7 @@ function bindEvents() {
     showToast(t('toastLogsExported'));
   });
 
-  // Eye detail Both / L / R toggles
+  // Eye detail view
   el.btnEyeBoth.addEventListener('click', () => setEyeView('both'));
   el.btnEyeLeft.addEventListener('click', () => setEyeView('left'));
   el.btnEyeRight.addEventListener('click', () => setEyeView('right'));
@@ -1717,7 +1137,7 @@ function bindEvents() {
   el.btnDrawerEyeLeft.addEventListener('click', () => setEyeView('left'));
   el.btnDrawerEyeRight.addEventListener('click', () => setEyeView('right'));
 
-  // Overlay & export settings
+  // Overlay settings
   const persistOverlay = () => {
     const lt = Number(el.lineThicknessRange.value);
     const ps = Number(el.pointSizeRange.value);
@@ -1742,6 +1162,7 @@ function bindEvents() {
       showEyelids: el.chkShowEyelids.checked,
       showLandmarks: el.chkShowLandmarks.checked,
       showFaceMesh: el.chkShowFaceMesh.checked,
+      showHeatmap: Boolean(el.chkShowHeatmap?.checked),
       lineThickness: lt,
       pointSize: ps,
       overlayOpacity: op,
@@ -1778,10 +1199,65 @@ function bindEvents() {
     ctrl.addEventListener('change', persistOverlay);
   }
 
+  // Heatmap
+  if (el.chkShowHeatmap) el.chkShowHeatmap.addEventListener('change', () => setShowHeatmap(el.chkShowHeatmap.checked, true));
+  if (el.btnHeatmapQuick) el.btnHeatmapQuick.addEventListener('click', () => setShowHeatmap(!Boolean(el.chkShowHeatmap?.checked), true));
+  if (el.btnClearHeatmap) {
+    el.btnClearHeatmap.addEventListener('click', () => {
+      heatmap.clear();
+      state.forceRender = true;
+      showToast(t('toastHeatmapCleared'));
+    });
+  }
+
+  // Capture / camera / export
   el.recSourceSelect.addEventListener('change', () => {
     state.recordSource = VALID_REC_SOURCES.has(el.recSourceSelect.value) ? el.recSourceSelect.value : 'composite';
     saveSettings({ recordSource: state.recordSource });
   });
+  document.querySelectorAll('.cam-res-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setCameraResolution(btn.getAttribute('data-cam-res')));
+  });
+  document.querySelectorAll('.cam-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setCameraCaptureMode(btn.getAttribute('data-cam-mode')));
+  });
+  document.querySelectorAll('.cam-facing-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setCameraFacing(btn.getAttribute('data-cam-facing')));
+  });
+
+  if (el.btnExportPng) {
+    el.btnExportPng.addEventListener('click', () =>
+      exportPngSnapshot({ el, recordCanvas, recordCtx, state, t, showToast })
+    );
+  }
+  const handleExportObj = () => exportFaceMeshOBJ({ face3d, t, showToast });
+  if (el.btnExportObj) el.btnExportObj.addEventListener('click', handleExportObj);
+  if (el.btnExportObjQuick) el.btnExportObjQuick.addEventListener('click', handleExportObj);
+
+  // PWA install / update / cache controls
+  const handleInstallClick = async () => {
+    const res = await pwa.promptInstall();
+    if (res.outcome === 'ios-guide' && el.iosInstallModal) el.iosInstallModal.hidden = false;
+  };
+  if (el.btnInstallApp) el.btnInstallApp.addEventListener('click', handleInstallClick);
+  if (el.btnInstallAppDrawer) el.btnInstallAppDrawer.addEventListener('click', handleInstallClick);
+  if (el.btnCloseIosInstall) el.btnCloseIosInstall.addEventListener('click', () => { el.iosInstallModal.hidden = true; });
+  if (el.btnDismissIosInstall) el.btnDismissIosInstall.addEventListener('click', () => { el.iosInstallModal.hidden = true; });
+  if (el.btnPwaApplyUpdate) el.btnPwaApplyUpdate.addEventListener('click', () => pwa.applyUpdate());
+  if (el.btnPwaDismissUpdate) el.btnPwaDismissUpdate.addEventListener('click', () => { el.pwaUpdateBanner.hidden = true; });
+  if (el.btnPwaCheckUpdate) {
+    el.btnPwaCheckUpdate.addEventListener('click', async () => {
+      const found = await pwa.checkForUpdates();
+      if (!found) showToast(t('pwaUpToDate'));
+    });
+  }
+  if (el.btnPwaClearCache) {
+    el.btnPwaClearCache.addEventListener('click', () => {
+      showToast(t('pwaCacheCleared'));
+      setTimeout(() => pwa.clearCachesAndReload(), 350);
+    });
+  }
+
   el.chkAutoLoadRec.addEventListener('change', () => {
     state.autoLoadRecording = Boolean(el.chkAutoLoadRec.checked);
     saveSettings({ autoLoadRecording: state.autoLoadRecording });
@@ -1794,8 +1270,6 @@ function bindEvents() {
   });
 
   el.btnResetSettings.addEventListener('click', resetAllSettings);
-
-  // Drawer toggle
   el.btnDrawerToggle.addEventListener('click', () => setDrawerOpen(el.controlDrawer.hidden));
   el.btnDrawerClose.addEventListener('click', () => setDrawerOpen(false));
   el.drawerBackdrop.addEventListener('click', () => setDrawerOpen(false));
@@ -1816,30 +1290,19 @@ function bindEvents() {
   if (el.btnTapLine) el.btnTapLine.addEventListener('click', () => setTapTarget('line'));
   if (el.btnAnnotUndo) {
     el.btnAnnotUndo.addEventListener('click', () => {
-      const prev = state.annotHistory.pop();
-      if (!prev) return;
-      try {
-        const snap = JSON.parse(prev);
-        state.annotations.points = snap.points || [];
-        state.annotations.lines = snap.lines || [];
-        state.annotations.nextId = snap.nextId || 1;
-        state.pendingLinePointId = null;
+      if (popAnnotUndo(state)) {
         updateAnnotButtons();
         state.forceRender = true;
-      } catch {}
+      }
     });
   }
   if (el.btnAnnotClear) {
     el.btnAnnotClear.addEventListener('click', () => {
-      if (state.annotations.points.length === 0 && state.annotations.lines.length === 0) return;
-      pushAnnotUndo();
-      state.annotations.points = [];
-      state.annotations.lines = [];
-      state.annotations.nextId = 1;
-      state.pendingLinePointId = null;
-      updateAnnotButtons();
-      state.forceRender = true;
-      showToast(t('toastAnnotsCleared'));
+      if (clearAllAnnotations(state)) {
+        updateAnnotButtons();
+        state.forceRender = true;
+        showToast(t('toastAnnotsCleared'));
+      }
     });
   }
 
@@ -1853,7 +1316,7 @@ function bindEvents() {
   el.timelineTrack.addEventListener('pointerdown', (e) => {
     if (!state.hasMedia) return;
     state.isTimelineScrubbing = true;
-    el.timelineTrack.setPointerCapture(e.pointerId);
+    try { el.timelineTrack.setPointerCapture(e.pointerId); } catch {}
     scrubTimeline(e);
   });
   el.timelineTrack.addEventListener('pointermove', (e) => {
@@ -1872,7 +1335,7 @@ function bindEvents() {
   el.overlayCanvas.addEventListener('pointerdown', (e) => {
     if (!state.hasMedia) return;
     state.isPointerDown = true;
-    el.overlayCanvas.setPointerCapture(e.pointerId);
+    try { el.overlayCanvas.setPointerCapture(e.pointerId); } catch {}
     handleCanvasTap(e, false);
   });
   el.overlayCanvas.addEventListener('pointermove', (e) => {
@@ -1882,7 +1345,10 @@ function bindEvents() {
   const endCanvasPointer = (e) => {
     if (!state.isPointerDown) return;
     state.isPointerDown = false;
-    state.draggingAnnotPointId = null;
+    if (state.draggingAnnotPointId !== null) {
+      state.draggingAnnotPointId = null;
+      persistAnnotations(state.annotations);
+    }
     try { el.overlayCanvas.releasePointerCapture(e.pointerId); } catch {}
   };
   el.overlayCanvas.addEventListener('pointerup', endCanvasPointer);
@@ -1897,7 +1363,7 @@ function bindEvents() {
     state.forceRender = true;
   });
 
-  // Keyframe actions
+  // Keyframes + combined JSON export/import (keyframes + annotations)
   el.btnAddKeyframe.addEventListener('click', () => {
     if (!state.hasMedia) return;
     const curTime = getCurrentTime();
@@ -1929,26 +1395,36 @@ function bindEvents() {
     showToast(t('toastClearedKfs'));
   });
   el.btnExportJson.addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(keyframes.toJSON(), null, 2)], { type: 'application/json' });
-    triggerDownload(blob, 'gaze-keyframes.json');
-    showToast(t('toastExportedJson'));
+    const annots = serializeAnnotations(state.annotations);
+    const payload = { ...keyframes.toJSON(), annotations: annots };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    triggerDownload(blob, 'gaze-studio-export.json');
+    showToast(annots.points.length > 0 || annots.lines.length > 0
+      ? t('toastExportedAll', { pts: annots.points.length, lns: annots.lines.length })
+      : t('toastExportedJson'));
   });
   el.importJsonInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(await file.text());
       const counts = keyframes.fromJSON(parsed);
+      let annotCounts = null;
+      if (parsed && typeof parsed === 'object' && parsed.annotations) {
+        pushAnnotUndo(state);
+        annotCounts = applyAnnotationsObject(state, parsed.annotations);
+        persistAnnotations(state.annotations);
+        updateAnnotButtons();
+      }
       el.interpSelect.value = keyframes.interpolation;
       saveSettings({ interpolation: keyframes.interpolation });
-      if (state.trackingMode === 'keyframes') {
-        chart.rebuildFromKeyframes(keyframes, getDuration());
-      }
+      if (state.trackingMode === 'keyframes') chart.rebuildFromKeyframes(keyframes, getDuration());
       updateKeyframeUI();
       state.forceRender = true;
-      showToast(t('toastImportedJson', { eye: counts.eye, target: counts.target }));
+      showToast(annotCounts
+        ? t('toastImportedAll', { eye: counts.eye, target: counts.target, pts: annotCounts.points, lns: annotCounts.lines })
+        : t('toastImportedJson', { eye: counts.eye, target: counts.target }));
     } catch (err) {
       showToast(t('toastImportFailed', { err: err?.message || String(err) }), 4000);
     }
@@ -1960,7 +1436,7 @@ function bindEvents() {
     state.forceRender = true;
   });
 
-  // Record buttons & preview modal
+  // Recording buttons & preview modal
   el.btnRecord.addEventListener('click', toggleRecording);
   el.btnRecordDrawer.addEventListener('click', toggleRecording);
   const startCameraRec = () => {
@@ -1978,23 +1454,26 @@ function bindEvents() {
       showToast(t('toastSaved', { name: state.recordedFilename, mb }));
     }
   });
-  el.btnCloseRecModal.addEventListener('click', closeRecPreviewModal);
-  el.btnDismissRecModal.addEventListener('click', closeRecPreviewModal);
+  el.btnCloseRecModal.addEventListener('click', () => closeRecPreviewModal(el));
+  el.btnDismissRecModal.addEventListener('click', () => closeRecPreviewModal(el));
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
-      if (!el.recPreviewModal.hidden) { closeRecPreviewModal(); return; }
+      if (el.iosInstallModal && !el.iosInstallModal.hidden) { el.iosInstallModal.hidden = true; return; }
+      if (state.face3dExpanded) { setFace3dExpanded(false); return; }
+      if (!el.recPreviewModal.hidden) { closeRecPreviewModal(el); return; }
       if (!el.controlDrawer.hidden) { setDrawerOpen(false); return; }
     }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
     if (!el.startScreen.hidden) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlayPause(); }
     else if (e.code === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
     else if (e.code === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-    else if (e.key === 'e' || e.key === 'E') setTapTarget('eye');
-    else if (e.key === 't' || e.key === 'T') setTapTarget('target');
-    else if (e.key === 'd' || e.key === 'D') setDrawerOpen(el.controlDrawer.hidden);
+    else if (e.code === 'KeyE') setTapTarget('eye');
+    else if (e.code === 'KeyT') setTapTarget('target');
+    else if (e.code === 'KeyD') setDrawerOpen(el.controlDrawer.hidden);
   });
 
   window.addEventListener('resize', () => {
@@ -2005,13 +1484,14 @@ function bindEvents() {
   });
 }
 
-// Separate throttled detection loop
+// Adaptive throttled detection loop
 function scheduleDetectionLoop() {
   const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
+  const delayMs = Math.max(16, Math.round(state.adaptiveIntervalMs || preset.intervalMs));
   state.detectTimer = setTimeout(() => {
     runDetectionStep(preset);
     scheduleDetectionLoop();
-  }, preset.intervalMs);
+  }, delayMs);
 }
 
 function runDetectionStep(preset) {
@@ -2036,6 +1516,7 @@ function runDetectionStep(preset) {
   });
 
   if (res) {
+    updateAdaptiveDetection(res.latencyMs, preset);
     state.trackFrames++;
     const now = performance.now();
     if (now - state.trackFpsLastTs >= 700) {
@@ -2074,14 +1555,13 @@ function runDetectionStep(preset) {
     const stabPct = `${Math.round((effective.fixationStability ?? 0) * 100)}%`;
     const latStr = `${(effective.latencyMs ?? 0).toFixed(1)} ms`;
     const fState = effective.isBlink ? 'blink' : effective.fixationState || 'idle';
-    const fLabel =
-      fState === 'blink'
-        ? t('stateBlink')
-        : fState === 'fixated'
-          ? t('stateFixated')
-          : fState === 'saccade'
-            ? t('stateSaccade')
-            : t('stateIdle');
+    const fLabel = fState === 'blink'
+      ? t('stateBlink')
+      : fState === 'fixated'
+        ? t('stateFixated')
+        : fState === 'saccade'
+          ? t('stateSaccade')
+          : t('stateIdle');
 
     if (el.valConfTag) el.valConfTag.textContent = `C ${confPct}`;
     if (el.valStabTag) el.valStabTag.textContent = `S ${stabPct}`;
@@ -2120,7 +1600,7 @@ function renderLoop() {
     el.recTimer.textContent = `REC ${mm}:${ss}`;
   }
 
-  // Live front-camera preview directly onto canvas while recording camera
+  // Live camera preview & recording (clean / overlay / +3D PiP modes)
   if (state.isCameraRecording && el.cameraPreview.videoWidth > 0 && el.cameraPreview.videoHeight > 0) {
     const cw = el.cameraPreview.videoWidth;
     const ch = el.cameraPreview.videoHeight;
@@ -2128,14 +1608,126 @@ function renderLoop() {
       el.overlayCanvas.width = cw;
       el.overlayCanvas.height = ch;
     }
-    overlayCtx.drawImage(el.cameraPreview, 0, 0, cw, ch);
-    drawGazeOverlay(
-      overlayCtx,
-      cw,
-      ch,
-      { eye: null, leftEye: null, rightEye: null, target: null, landmarks: null, sourceMode: 'camera' },
-      { showVector: false, showLabel: false, showReticles: false, accentHex: state.accentHex }
-    );
+    if (rawFrameCanvas.width !== cw || rawFrameCanvas.height !== ch) {
+      rawFrameCanvas.width = cw;
+      rawFrameCanvas.height = ch;
+    }
+
+    const camTime = el.cameraPreview.currentTime;
+    if (camTime !== state.cameraLastVideoTime) {
+      state.cameraLastVideoTime = camTime;
+      state.cameraFrameSeq++;
+      rawFrameCtx.drawImage(el.cameraPreview, 0, 0, cw, ch);
+    }
+    overlayCtx.drawImage(rawFrameCanvas, 0, 0, cw, ch);
+
+    const camMode = state.cameraCaptureMode || 'clean';
+    if (camMode === 'overlay' || camMode === '3d') {
+      const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
+      if (now - state.cameraLastDetectTs >= state.adaptiveIntervalMs && !tracker.isDetecting) {
+        const res = tracker.detect(rawFrameCanvas, cw, ch, {
+          analysisRes: preset.analysisRes,
+          seedEye: state.manualEye,
+        });
+        if (res) {
+          updateAdaptiveDetection(res.latencyMs, preset);
+          state.lastTracking = res;
+          state.cameraLastDetectTs = now;
+        }
+      }
+
+      const tracking = state.lastTracking;
+      if (tracking) {
+        resolveAnnotationsForFrame(state.annotations, tracking.faceLandmarks468);
+        if (tracking.target && Number.isFinite(tracking.target.x) && Number.isFinite(tracking.target.y)) {
+          heatmap.addSample(tracking.target.x, tracking.target.y, tracking.isBlink ? 0.25 : 1.0);
+        }
+        drawGazeOverlay(
+          overlayCtx,
+          cw,
+          ch,
+          {
+            eye: tracking.eye,
+            leftEye: tracking.leftEye,
+            rightEye: tracking.rightEye,
+            target: tracking.target,
+            landmarks: tracking.landmarks,
+            faceContour: tracking.faceContour,
+            leftEyelid: tracking.leftEyelid,
+            rightEyelid: tracking.rightEyelid,
+            sourceMode: 'camera',
+          },
+          {
+            showVector: el.chkShowVector.checked,
+            showLabel: el.chkShowLabel.checked,
+            showReticles: el.chkShowReticles.checked,
+            showIpAxis: el.chkShowIpAxis.checked,
+            showEyelids: el.chkShowEyelids.checked,
+            showLandmarks: el.chkShowLandmarks.checked,
+            showFaceMesh: el.chkShowFaceMesh.checked,
+            showHeatmap: Boolean(el.chkShowHeatmap?.checked),
+            heatmap,
+            lineThickness: Number(el.lineThicknessRange.value),
+            pointSize: Number(el.pointSizeRange.value),
+            overlayOpacity: Number(el.overlayOpacityRange.value),
+            colorLeftEye: el.colLeftEye.value,
+            colorRightEye: el.colRightEye.value,
+            colorLandmarks: el.colLandmarks.value,
+            colorVector: el.colVector.value,
+            glow: state.perfMode === 'low' ? 0 : Number(el.glowRange.value),
+            reticleScale: Number(el.reticleScaleRange.value),
+            isBurnIn: true,
+            accentHex: state.accentHex,
+            annotations: state.annotations,
+            pendingLinePointId: state.pendingLinePointId,
+          }
+        );
+
+        if (camMode === '3d') {
+          face3d.render(
+            tracking.pose || { yaw: 0, pitch: 0, roll: 0 },
+            { dx: tracking.dx || 0, dy: tracking.dy || 0 },
+            rawFrameCanvas,
+            cw,
+            ch,
+            tracking,
+            state.annotations,
+            state.cameraFrameSeq
+          );
+          const f3dCanvas = face3d.getActiveCanvas();
+          if (f3dCanvas && f3dCanvas.width > 0 && f3dCanvas.height > 0) {
+            const pipW = Math.round(cw * 0.28);
+            const pipH = Math.round(pipW * 0.78);
+            const pad = Math.round(Math.min(cw, ch) * 0.025);
+            const pipX = cw - pipW - pad;
+            const pipY = ch - pipH - pad;
+            overlayCtx.save();
+            overlayCtx.fillStyle = '#050d14';
+            overlayCtx.fillRect(pipX, pipY, pipW, pipH);
+            overlayCtx.drawImage(f3dCanvas, pipX, pipY, pipW, pipH);
+            overlayCtx.strokeStyle = state.accentHex;
+            overlayCtx.lineWidth = Math.max(1.5, cw / 640);
+            overlayCtx.strokeRect(pipX + 0.5, pipY + 0.5, pipW - 1, pipH - 1);
+            overlayCtx.fillStyle = 'rgba(5, 13, 20, 0.85)';
+            overlayCtx.fillRect(pipX + 1, pipY + 1, Math.min(pipW - 2, 74), 18);
+            overlayCtx.fillStyle = state.accentHex;
+            overlayCtx.font = '700 10px ui-monospace, monospace';
+            overlayCtx.textBaseline = 'middle';
+            overlayCtx.fillText(tracking.faceLandmarks468 ? '3D · 468' : '3D · POSE', pipX + 6, pipY + 10);
+            overlayCtx.restore();
+          }
+        }
+      }
+    } else {
+      drawGazeOverlay(
+        overlayCtx,
+        cw,
+        ch,
+        { eye: null, leftEye: null, rightEye: null, target: null, landmarks: null, sourceMode: 'camera' },
+        { showVector: false, showLabel: false, showReticles: false, accentHex: state.accentHex }
+      );
+    }
+
     requestAnimationFrame(renderLoop);
     return;
   }
@@ -2171,11 +1763,13 @@ function renderLoop() {
         }
 
         const sourceEl = state.sourceType === 'demo' ? demoPlayer.tick() : el.video;
-        rawFrameCtx.drawImage(sourceEl, 0, 0, w, h);
-        state.rawFrameTime = curTime;
+        if (frameChanged || state.needsFrameSync || state.rawFrameTime < 0) {
+          rawFrameCtx.drawImage(sourceEl, 0, 0, w, h);
+          state.rawFrameTime = curTime;
+        }
         state.needsFrameSync = false;
         state.forceRender = false;
-        syncTimelineUI(curTime, dur);
+        syncTimelineUI(el, curTime, dur);
 
         let tracking = state.lastTracking;
         let engineBadge = '—';
@@ -2219,6 +1813,12 @@ function renderLoop() {
         overlayCtx.clearRect(0, 0, w, h);
         overlayCtx.drawImage(rawFrameCanvas, 0, 0, w, h);
 
+        resolveAnnotationsForFrame(state.annotations, tracking?.faceLandmarks468);
+
+        if (tracking?.target && (!paused || frameChanged) && Number.isFinite(tracking.target.x) && Number.isFinite(tracking.target.y)) {
+          heatmap.addSample(tracking.target.x, tracking.target.y, tracking.isBlink ? 0.25 : 1.0);
+        }
+
         const shouldDrawOverlay = !recorder.isRecording || el.chkBurnTelemetry.checked;
         if (shouldDrawOverlay && tracking) {
           drawGazeOverlay(
@@ -2244,6 +1844,8 @@ function renderLoop() {
               showEyelids: el.chkShowEyelids.checked,
               showLandmarks: el.chkShowLandmarks.checked,
               showFaceMesh: el.chkShowFaceMesh.checked,
+              showHeatmap: Boolean(el.chkShowHeatmap?.checked),
+              heatmap,
               lineThickness: Number(el.lineThicknessRange.value),
               pointSize: Number(el.pointSizeRange.value),
               overlayOpacity: Number(el.overlayOpacityRange.value),
@@ -2272,7 +1874,8 @@ function renderLoop() {
             w,
             h,
             tracking,
-            state.annotations
+            state.annotations,
+            state.rawFrameTime
           );
           eye3d.render(
             { dx: tracking?.dx || 0, dy: tracking?.dy || 0 },
@@ -2286,7 +1889,7 @@ function renderLoop() {
         }
 
         if (recorder.isRecording && recorder.mode === 'composite') {
-          renderCompositeRecordFrame();
+          renderCompositeRecordFrame({ el, recordCanvas, recordCtx, state, t });
         }
       }
     }
@@ -2303,12 +1906,28 @@ function renderLoop() {
   requestAnimationFrame(renderLoop);
 }
 
-function formatTime(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return '00:00.00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const cs = Math.floor((sec - Math.floor(sec)) * 100);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+function init() {
+  document.querySelectorAll('[data-app-version]').forEach((node) => {
+    node.textContent = `v${APP_CONFIG.version}`;
+  });
+  if (el.githubRepoLink) el.githubRepoLink.href = APP_CONFIG.repoUrl;
+
+  buildAccentPicker(el, t, (id, labelKey) => {
+    applyAccentColor(id, true);
+    showToast(t('toastAccentChanged', { label: t(labelKey) }));
+  });
+  applySettingsToUI(initialSettings);
+  hydrateAnnotations(state);
+  applyTranslations();
+  bindEvents();
+  updateAnnotButtons();
+  updateKeyframeUI();
+  updateCodecMeta(el);
+  updateStatusPill('manual', t('statusIdle'), '—');
+  pwa.init();
+
+  requestAnimationFrame(renderLoop);
+  scheduleDetectionLoop();
 }
 
 init();

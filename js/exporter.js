@@ -37,31 +37,99 @@ export class CanvasRecorder {
     );
   }
 
+  static isSafariOrIOS() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(ua);
+    return isIOS || isSafari;
+  }
+
+  static _isMimeSupported(mime) {
+    if (!mime || !CanvasRecorder.isSupported()) return false;
+    if (typeof MediaRecorder.isTypeSupported !== 'function') return false;
+    try {
+      return Boolean(MediaRecorder.isTypeSupported(mime));
+    } catch {
+      return false;
+    }
+  }
+
+  static getCodecCandidates(includeAudio = true) {
+    const webmAudio = [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    const webmVideo = [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    const mp4Audio = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4;codecs=h264,aac',
+      'video/mp4;codecs=avc1.4D401E,mp4a.40.2',
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+    ];
+    const mp4Video = [
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=avc1.4D401E',
+      'video/mp4;codecs=h264',
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+    ];
+
+    const preferMp4 = CanvasRecorder.isSafariOrIOS();
+    if (includeAudio) {
+      return preferMp4 ? [...mp4Audio, ...webmAudio] : [...webmAudio, ...mp4Audio];
+    }
+    return preferMp4 ? [...mp4Video, ...webmVideo] : [...webmVideo, ...mp4Video];
+  }
+
+  static getSupportedMimeTypes(includeAudio = true) {
+    return CanvasRecorder.getCodecCandidates(includeAudio).filter((m) => CanvasRecorder._isMimeSupported(m));
+  }
+
   static detectMimeType(includeAudio = true) {
     if (!CanvasRecorder.isSupported()) return '';
-    const candidates = includeAudio
-      ? [
-          'video/webm;codecs=vp9,opus',
-          'video/webm;codecs=vp8,opus',
-          'video/webm;codecs=vp9',
-          'video/webm;codecs=vp8',
-          'video/webm',
-          'video/mp4',
-        ]
-      : [
-          'video/webm;codecs=vp9',
-          'video/webm;codecs=vp8',
-          'video/webm',
-          'video/mp4',
-        ];
-    for (const mime of candidates) {
-      try {
-        if (MediaRecorder.isTypeSupported(mime)) return mime;
-      } catch {
-        // continue
-      }
+    const supported = CanvasRecorder.getSupportedMimeTypes(includeAudio);
+    return supported[0] || '';
+  }
+
+  static getCodecLabel(mime) {
+    if (!mime) return 'Auto';
+    const low = mime.toLowerCase();
+    if (low.includes('mp4')) {
+      if (low.includes('avc1') || low.includes('h264')) return 'MP4 / H.264';
+      return 'MP4';
     }
-    return '';
+    if (low.includes('webm')) {
+      if (low.includes('vp9')) return 'WebM / VP9';
+      if (low.includes('vp8')) return 'WebM / VP8';
+      return 'WebM';
+    }
+    return mime.split(';')[0];
+  }
+
+  static getSupportedCodecsSummary() {
+    const supportedAll = CanvasRecorder.getSupportedMimeTypes(true);
+    const vp9 = supportedAll.some((m) => m.includes('vp9'));
+    const vp8 = supportedAll.some((m) => m.includes('vp8'));
+    const mp4 = supportedAll.some((m) => m.includes('mp4'));
+    const active = supportedAll[0] || CanvasRecorder.detectMimeType(false);
+    return {
+      active,
+      activeLabel: CanvasRecorder.getCodecLabel(active),
+      preferMp4: CanvasRecorder.isSafariOrIOS(),
+      vp9,
+      vp8,
+      mp4,
+    };
   }
 
   _stopTracks() {
@@ -82,17 +150,35 @@ export class CanvasRecorder {
     this.hasAudio = false;
   }
 
-  _beginRecorder(stream, onError) {
-    const activeMime = CanvasRecorder.detectMimeType(this.hasAudio);
-    this.mimeType = activeMime;
-    const opts = activeMime
-      ? { mimeType: activeMime, videoBitsPerSecond: 4_000_000 }
-      : {};
+  _beginRecorder(stream, onError, bitrate = 4_000_000) {
+    const candidates = CanvasRecorder.getSupportedMimeTypes(this.hasAudio);
+    const targetBitrate = Number.isFinite(bitrate) && bitrate > 500_000 ? Math.round(bitrate) : 4_000_000;
 
     this.chunks = [];
-    try {
-      this.recorder = new MediaRecorder(stream, opts);
-    } catch {
+    this.recorder = null;
+    this.mimeType = '';
+
+    // Try each supported codec in platform-preferred order before bare constructor fallback
+    for (const candidate of candidates) {
+      try {
+        this.recorder = new MediaRecorder(stream, {
+          mimeType: candidate,
+          videoBitsPerSecond: targetBitrate,
+        });
+        this.mimeType = this.recorder.mimeType || candidate;
+        break;
+      } catch {
+        try {
+          this.recorder = new MediaRecorder(stream, { mimeType: candidate });
+          this.mimeType = this.recorder.mimeType || candidate;
+          break;
+        } catch {
+          // try next codec
+        }
+      }
+    }
+
+    if (!this.recorder) {
       try {
         this.recorder = new MediaRecorder(stream);
         this.mimeType = this.recorder.mimeType || '';
@@ -120,14 +206,20 @@ export class CanvasRecorder {
       onError?.(err);
     };
 
+    // Safari/iOS produces more reliable MP4 containers with 1000ms timeslice
+    const timeslice = CanvasRecorder.isSafariOrIOS() ? 1000 : 250;
     try {
-      this.recorder.start(250);
-    } catch (startErr) {
-      this.chunks = [];
-      this.isRecording = false;
-      this.recorder = null;
-      this._stopTracks();
-      throw startErr;
+      this.recorder.start(timeslice);
+    } catch {
+      try {
+        this.recorder.start();
+      } catch (startErr) {
+        this.chunks = [];
+        this.isRecording = false;
+        this.recorder = null;
+        this._stopTracks();
+        throw startErr;
+      }
     }
     this.isRecording = true;
     this.startedAt = performance.now();
@@ -139,13 +231,21 @@ export class CanvasRecorder {
     }
     if (this.isRecording) return;
 
-    const { audioEl = null, onError = null } = options;
-    this.mode = 'composite';
+    const { audioEl = null, extraAudioStream = null, onError = null, bitrate = 4_000_000 } = options;
+    this.mode = options.mode || 'composite';
     this.canvasStream = canvas.captureStream(fps);
     const tracks = [...this.canvasStream.getVideoTracks()];
     this.hasAudio = false;
 
-    if (audioEl && !audioEl.muted) {
+    // Option A: attach mic/camera audio tracks from an existing stream
+    if (extraAudioStream && typeof extraAudioStream.getAudioTracks === 'function') {
+      const aTracks = extraAudioStream.getAudioTracks().filter((t) => t.readyState === 'live');
+      if (aTracks.length > 0) {
+        tracks.push(aTracks[0].clone());
+        this.hasAudio = true;
+      }
+    } else if (audioEl && !audioEl.muted) {
+      // Option B: capture audio from playing HTMLVideoElement
       try {
         const cap =
           typeof audioEl.captureStream === 'function'
@@ -167,7 +267,7 @@ export class CanvasRecorder {
     }
 
     this.combinedStream = new MediaStream(tracks);
-    this._beginRecorder(this.combinedStream, onError);
+    this._beginRecorder(this.combinedStream, onError, bitrate);
   }
 
   startStream(stream, options = {}) {
@@ -179,11 +279,11 @@ export class CanvasRecorder {
       throw new Error('No camera media stream available.');
     }
 
-    const { onError = null } = options;
+    const { onError = null, bitrate = 4_000_000 } = options;
     this.mode = 'camera';
     this.externalStream = stream;
     this.hasAudio = stream.getAudioTracks().length > 0;
-    this._beginRecorder(stream, onError);
+    this._beginRecorder(stream, onError, bitrate);
   }
 
   stop() {
@@ -195,20 +295,24 @@ export class CanvasRecorder {
       }
 
       const rec = this.recorder;
-      const mime = rec.mimeType || this.mimeType || 'video/webm';
       const hadAudio = this.hasAudio;
       const mode = this.mode;
 
       rec.onstop = () => {
-        const blob = new Blob(this.chunks, { type: mime });
+        const chunkType = this.chunks[0]?.type || '';
+        const finalMime = rec.mimeType || this.mimeType || chunkType || (CanvasRecorder.isSafariOrIOS() ? 'video/mp4' : 'video/webm');
+        const blob = new Blob(this.chunks, { type: finalMime });
         this.chunks = [];
         this.isRecording = false;
         this.recorder = null;
         this._stopTracks();
-        resolve({ blob, mime, hasAudio: hadAudio, mode });
+        resolve({ blob, mime: finalMime, hasAudio: hadAudio, mode });
       };
 
       try {
+        if (rec.state === 'recording' && typeof rec.requestData === 'function') {
+          try { rec.requestData(); } catch {}
+        }
         rec.stop();
       } catch {
         this.chunks = [];
