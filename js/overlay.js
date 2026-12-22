@@ -1,0 +1,547 @@
+// Canvas 2D tactical forensic dual-eye gaze overlay renderer (v1.2.0).
+// Supports independent layer toggles (face contour/mesh, anchor landmarks,
+// eyelid/pupil contours, interpupillary axis, gaze vector, reticles, badge),
+// per-element custom colors, line thickness, point size, and overlay opacity.
+
+const DEFAULT_ACCENT = '#22d3ee';
+const COLOR_TARGET = '#f59e0b';
+const COLOR_CORE = '#e6f6fa';
+
+function hexToRgba(hex, alpha) {
+  let clean = (hex || DEFAULT_ACCENT).trim().replace('#', '');
+  if (clean.length === 3) {
+    clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+  }
+  if (clean.length !== 6) return `rgba(34, 211, 238, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function drawGazeOverlay(ctx, width, height, state, opts) {
+  const {
+    eye,
+    leftEye,
+    rightEye,
+    target,
+    landmarks,
+    faceContour,
+    leftEyelid,
+    rightEyelid,
+    sourceMode,
+  } = state;
+  const {
+    showVector = true,
+    showLabel = true,
+    showReticles = true,
+    showLandmarks = false,
+    showFaceMesh = false,
+    showEyelids = true,
+    showIpAxis = true,
+    glow = 0.65,
+    reticleScale = 1.0,
+    lineThickness = 1.8,
+    pointSize = 3.0,
+    overlayOpacity = 0.92,
+    isBurnIn = false,
+    accentHex = DEFAULT_ACCENT,
+    colorLeftEye = null,
+    colorRightEye = null,
+    colorLandmarks = null,
+    colorVector = null,
+    annotations = null,
+    pendingLinePointId = null,
+  } = opts;
+
+  const accent = accentHex || DEFAULT_ACCENT;
+  const colL = colorLeftEye || accent;
+  const colR = colorRightEye || accent;
+  const colLm = colorLandmarks || accent;
+  const colVec = colorVector || accent;
+
+  const unit = Math.max(0.65, Math.min(width, height) / 720) * reticleScale;
+  const lwScale = Math.max(0.5, Math.min(3.5, (Number(lineThickness) || 1.8) / 1.8));
+  const ptR = Math.max(1.0, (Number(pointSize) || 3.0) * 0.5) * unit;
+  const alpha = Math.max(0.1, Math.min(1, Number(overlayOpacity) || 0.92));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Tactical viewport corner brackets
+  drawCornerBrackets(ctx, width, height, unit, lwScale, accent);
+
+  // Layer: Face contour / mesh wireframe
+  if (showFaceMesh && faceContour && faceContour.length > 2) {
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(colLm, 0.52);
+    ctx.lineWidth = Math.max(0.9, 1.15 * unit * lwScale);
+    ctx.beginPath();
+    for (let i = 0; i < faceContour.length; i++) {
+      const p = faceContour[i];
+      const px = p.x * width;
+      const py = p.y * height;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    // Subtle facial cross-axes if anchor landmarks exist
+    if (landmarks && landmarks.length >= 15) {
+      ctx.strokeStyle = hexToRgba(colLm, 0.24);
+      ctx.setLineDash([4 * unit, 4 * unit]);
+      ctx.beginPath();
+      // Forehead (idx 11) -> Chin (idx 12)
+      ctx.moveTo(landmarks[11].x * width, landmarks[11].y * height);
+      ctx.lineTo(landmarks[12].x * width, landmarks[12].y * height);
+      // Left cheek (idx 13) -> Right cheek (idx 14)
+      ctx.moveTo(landmarks[13].x * width, landmarks[13].y * height);
+      ctx.lineTo(landmarks[14].x * width, landmarks[14].y * height);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Layer: Eyelid & pupil contours
+  if (showEyelids) {
+    if (leftEyelid && leftEyelid.length > 2) {
+      drawContourLoop(ctx, leftEyelid, width, height, colL, 1.2 * unit * lwScale, 0.72);
+    }
+    if (rightEyelid && rightEyelid.length > 2) {
+      drawContourLoop(ctx, rightEyelid, width, height, colR, 1.2 * unit * lwScale, 0.72);
+    }
+  }
+
+  // Layer: Anchor face landmarks
+  if (showLandmarks && landmarks && landmarks.length > 0) {
+    ctx.save();
+    ctx.fillStyle = hexToRgba(colLm, 0.82);
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i];
+      ctx.beginPath();
+      ctx.arc(lm.x * width, lm.y * height, ptR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const eyePx = eye ? { x: eye.x * width, y: eye.y * height } : null;
+  const leftPx = leftEye ? { x: leftEye.x * width, y: leftEye.y * height } : null;
+  const rightPx = rightEye ? { x: rightEye.x * width, y: rightEye.y * height } : null;
+  const targetPx = target ? { x: target.x * width, y: target.y * height } : null;
+
+  // Layer: Interpupillary axis
+  if (showIpAxis && leftPx && rightPx) {
+    ctx.save();
+    const grad = ctx.createLinearGradient(leftPx.x, leftPx.y, rightPx.x, rightPx.y);
+    grad.addColorStop(0, hexToRgba(colL, 0.75));
+    grad.addColorStop(1, hexToRgba(colR, 0.75));
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = Math.max(1, 1.25 * unit * lwScale);
+    ctx.setLineDash([4 * unit, 3 * unit]);
+    ctx.beginPath();
+    ctx.moveTo(leftPx.x, leftPx.y);
+    ctx.lineTo(rightPx.x, rightPx.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Dual-eye corner box reticles
+  if (showReticles && leftPx && rightPx) {
+    drawSubtleEyeReticle(ctx, leftPx.x, leftPx.y, unit, lwScale, colL);
+    drawSubtleEyeReticle(ctx, rightPx.x, rightPx.y, unit, lwScale, colR);
+  }
+
+  // Full-reach sharp gaze vector line (origin -> target)
+  if (showVector && eyePx && targetPx) {
+    const dx = targetPx.x - eyePx.x;
+    const dy = targetPx.y - eyePx.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 4) {
+      const angle = Math.atan2(dy, dx);
+      const startGap = (leftPx && rightPx ? 10 : 22) * unit;
+      const endGap = 15 * unit;
+      const sx = eyePx.x + Math.cos(angle) * Math.min(startGap, dist * 0.25);
+      const sy = eyePx.y + Math.sin(angle) * Math.min(startGap, dist * 0.25);
+      const ex = targetPx.x - Math.cos(angle) * Math.min(endGap, dist * 0.25);
+      const ey = targetPx.y - Math.sin(angle) * Math.min(endGap, dist * 0.25);
+
+      ctx.save();
+      const grad = ctx.createLinearGradient(sx, sy, ex, ey);
+      grad.addColorStop(0, hexToRgba(colVec, 0.96));
+      grad.addColorStop(0.58, 'rgba(230, 246, 250, 0.90)');
+      grad.addColorStop(1, 'rgba(245, 158, 11, 0.96)');
+
+      if (glow > 0) {
+        ctx.shadowColor = hexToRgba(colVec, 0.72);
+        ctx.shadowBlur = 12 * glow * unit;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = Math.max(1.0, 2.0 * unit * lwScale);
+      ctx.stroke();
+
+      // Directional tactical chevron at 58% along vector
+      const mx = sx + (ex - sx) * 0.58;
+      const my = sy + (ey - sy) * 0.58;
+      const chevSize = 6.5 * unit;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.moveTo(mx - Math.cos(angle - 0.52) * chevSize, my - Math.sin(angle - 0.52) * chevSize);
+      ctx.lineTo(mx + Math.cos(angle) * (chevSize * 0.58), my + Math.sin(angle) * (chevSize * 0.58));
+      ctx.lineTo(mx - Math.cos(angle + 0.52) * chevSize, my - Math.sin(angle + 0.52) * chevSize);
+      ctx.strokeStyle = COLOR_CORE;
+      ctx.lineWidth = Math.max(1.0, 1.6 * unit * lwScale);
+      ctx.stroke();
+      ctx.restore();
+
+      if (showLabel) {
+        const deg = ((angle * 180) / Math.PI).toFixed(1);
+        const pct = ((dist / Math.hypot(width, height)) * 100).toFixed(1);
+        const label = `${deg}°  |  ${Math.round(dist)}px  (${pct}%)`;
+        drawLabelTag(ctx, mx, my - 19 * unit, label, unit, width, height, colVec);
+      }
+    }
+  }
+
+  // Primary gaze origin reticle
+  if (showReticles && eyePx) {
+    if (leftPx && rightPx) {
+      drawMidpointOrigin(ctx, eyePx.x, eyePx.y, unit, lwScale, glow, colVec);
+    } else {
+      drawEyeReticle(ctx, eyePx.x, eyePx.y, unit, lwScale, glow, colL);
+    }
+  }
+
+  // Target reticle
+  if (showReticles && targetPx) {
+    drawTargetReticle(ctx, targetPx.x, targetPx.y, unit, lwScale, glow);
+  }
+
+  // Custom user face annotation points & connecting lines
+  if (annotations && annotations.visible !== false) {
+    drawFaceAnnotations(ctx, width, height, annotations, pendingLinePointId, unit, lwScale, ptR);
+  }
+
+  // Burn-in disclaimer watermark when exporting/recording video
+  if (isBurnIn) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    const fontSize = Math.max(10, Math.round(10.5 * unit));
+    ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+    const modeTag = sourceMode === 'auto' ? 'AUTO' : sourceMode === 'keyframes' ? 'KEYFRAMES' : 'MANUAL';
+    const tag = `SIMULATED / HEURISTIC · ${modeTag}`;
+    const padX = 8 * unit;
+    const padY = 4.5 * unit;
+    const tw = ctx.measureText(tag).width;
+    const bx = 14 * unit;
+    const by = height - fontSize - padY * 2 - 14 * unit;
+    ctx.fillStyle = 'rgba(5, 13, 20, 0.82)';
+    ctx.fillRect(bx, by, tw + padX * 2, fontSize + padY * 2);
+    ctx.strokeStyle = hexToRgba(accent, 0.45);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, tw + padX * 2, fontSize + padY * 2);
+    ctx.fillStyle = COLOR_CORE;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag, bx + padX, by + (fontSize + padY * 2) / 2 + 0.5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawContourLoop(ctx, pts, w, h, color, lineWidth, alpha) {
+  ctx.save();
+  ctx.strokeStyle = hexToRgba(color, alpha);
+  ctx.lineWidth = Math.max(0.8, lineWidth);
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const px = pts[i].x * w;
+    const py = pts[i].y * h;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCornerBrackets(ctx, w, h, unit, lwScale, accent) {
+  const inset = 10 * unit;
+  const len = Math.min(26 * unit, Math.min(w, h) * 0.08);
+  ctx.save();
+  ctx.strokeStyle = hexToRgba(accent, 0.48);
+  ctx.lineWidth = Math.max(1.2, 1.4 * unit * lwScale);
+  ctx.beginPath();
+  ctx.moveTo(inset, inset + len); ctx.lineTo(inset, inset); ctx.lineTo(inset + len, inset);
+  ctx.moveTo(w - inset - len, inset); ctx.lineTo(w - inset, inset); ctx.lineTo(w - inset, inset + len);
+  ctx.moveTo(inset, h - inset - len); ctx.lineTo(inset, h - inset); ctx.lineTo(inset + len, h - inset);
+  ctx.moveTo(w - inset - len, h - inset); ctx.lineTo(w - inset, h - inset); ctx.lineTo(w - inset, h - inset - len);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSubtleEyeReticle(ctx, x, y, unit, lwScale, color) {
+  const r = 13 * unit;
+  const b = 5 * unit;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = 'rgba(5, 13, 20, 0.72)';
+  ctx.lineWidth = Math.max(1.6, 2.4 * unit * lwScale);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = hexToRgba(color, 0.92);
+  ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
+  ctx.beginPath();
+  ctx.moveTo(-r, -r + b); ctx.lineTo(-r, -r); ctx.lineTo(-r + b, -r);
+  ctx.moveTo(r - b, -r); ctx.lineTo(r, -r); ctx.lineTo(r, -r + b);
+  ctx.moveTo(-r, r - b); ctx.lineTo(-r, r); ctx.lineTo(-r + b, r);
+  ctx.moveTo(r - b, r); ctx.lineTo(r, r); ctx.lineTo(r, r - b);
+  ctx.stroke();
+
+  ctx.fillStyle = COLOR_CORE;
+  ctx.fillRect(-1.6 * unit, -1.6 * unit, 3.2 * unit, 3.2 * unit);
+  ctx.restore();
+}
+
+function drawMidpointOrigin(ctx, x, y, unit, lwScale, glow, accent) {
+  const s = 6.5 * unit;
+  ctx.save();
+  ctx.translate(x, y);
+  if (glow > 0) {
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 10 * glow * unit;
+  }
+  ctx.fillStyle = accent;
+  ctx.strokeStyle = COLOR_CORE;
+  ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
+  ctx.beginPath();
+  ctx.moveTo(0, -s);
+  ctx.lineTo(s, 0);
+  ctx.lineTo(0, s);
+  ctx.lineTo(-s, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawEyeReticle(ctx, x, y, unit, lwScale, glow, accent) {
+  const outerR = 23 * unit;
+  const innerR = 11 * unit;
+  const gap = 6 * unit;
+  const tick = 8 * unit;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  ctx.strokeStyle = 'rgba(5, 13, 20, 0.72)';
+  ctx.lineWidth = Math.max(2.0, 3.2 * unit * lwScale);
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (glow > 0) {
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 12 * glow * unit;
+  }
+
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = Math.max(1.1, 1.7 * unit * lwScale);
+  for (let i = 0; i < 4; i++) {
+    const start = i * (Math.PI / 2) + 0.28;
+    const end = (i + 1) * (Math.PI / 2) - 0.28;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, start, end);
+    ctx.stroke();
+  }
+
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(230, 246, 250, 0.65)';
+  ctx.lineWidth = Math.max(0.9, 1.0 * unit * lwScale);
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = COLOR_CORE;
+  ctx.lineWidth = Math.max(1.0, 1.4 * unit * lwScale);
+  ctx.beginPath();
+  ctx.moveTo(0, -(outerR + tick)); ctx.lineTo(0, -gap);
+  ctx.moveTo(0, gap); ctx.lineTo(0, outerR + tick);
+  ctx.moveTo(-(outerR + tick), 0); ctx.lineTo(-gap, 0);
+  ctx.moveTo(gap, 0); ctx.lineTo(outerR + tick, 0);
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(0, 0, 2.2 * unit, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawTargetReticle(ctx, x, y, unit, lwScale, glow) {
+  const r = 14 * unit;
+  const arm = 7 * unit;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  ctx.strokeStyle = 'rgba(5, 13, 20, 0.72)';
+  ctx.lineWidth = Math.max(2.0, 3.0 * unit * lwScale);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (glow > 0) {
+    ctx.shadowColor = COLOR_TARGET;
+    ctx.shadowBlur = 10 * glow * unit;
+  }
+
+  ctx.strokeStyle = COLOR_TARGET;
+  ctx.lineWidth = Math.max(1.1, 1.6 * unit * lwScale);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = COLOR_CORE;
+  ctx.lineWidth = Math.max(1.0, 1.3 * unit * lwScale);
+  for (let i = 0; i < 4; i++) {
+    const a = i * (Math.PI / 2) + Math.PI / 4;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    ctx.beginPath();
+    ctx.moveTo(c * (r - 3 * unit), s * (r - 3 * unit));
+    ctx.lineTo(c * (r + arm), s * (r + arm));
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = COLOR_TARGET;
+  ctx.fillRect(-2.2 * unit, -2.2 * unit, 4.4 * unit, 4.4 * unit);
+
+  ctx.restore();
+}
+
+function drawLabelTag(ctx, cx, cy, text, unit, canvasWidth, canvasHeight, accent) {
+  ctx.save();
+  const fontSize = Math.max(10, Math.round(11 * unit));
+  ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+  const metrics = ctx.measureText(text);
+  const padX = 8 * unit;
+  const padY = 4.5 * unit;
+  const w = metrics.width + padX * 2;
+  const h = fontSize + padY * 2;
+
+  const x = Math.min(Math.max(8, cx - w / 2), Math.max(8, canvasWidth - w - 8));
+  const y = Math.min(Math.max(8, cy - h / 2), Math.max(8, canvasHeight - h - 8));
+
+  ctx.fillStyle = 'rgba(5, 13, 20, 0.86)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = hexToRgba(accent, 0.55);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, w, h);
+
+  ctx.fillStyle = COLOR_CORE;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + padX, y + h / 2 + 0.5);
+  ctx.restore();
+}
+
+function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, ptR) {
+  const points = annotations?.points || [];
+  const lines = annotations?.lines || [];
+  if (points.length === 0 && lines.length === 0) return;
+
+  const ptMap = new Map();
+  for (const pt of points) {
+    ptMap.set(pt.id, { x: pt.x * w, y: pt.y * h, label: pt.label || `P${pt.id}` });
+  }
+
+  ctx.save();
+  // Connecting measurement lines
+  const fontSize = Math.max(9.5, Math.round(9.5 * unit));
+  ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+  ctx.textBaseline = 'middle';
+
+  for (const ln of lines) {
+    const a = ptMap.get(ln.a);
+    const b = ptMap.get(ln.b);
+    if (!a || !b) continue;
+
+    ctx.strokeStyle = 'rgba(5, 13, 20, 0.72)';
+    ctx.lineWidth = Math.max(2.4, 3.0 * unit * lwScale);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = Math.max(1.3, 1.7 * unit * lwScale);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    if (dist > 28 * unit) {
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5;
+      const deg = ((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI).toFixed(0);
+      const tag = `${Math.round(dist)}px · ${deg}°`;
+      const tw = ctx.measureText(tag).width;
+      const padX = 4 * unit;
+      const boxH = fontSize + 4 * unit;
+      ctx.fillStyle = 'rgba(5, 13, 20, 0.85)';
+      ctx.fillRect(mx - tw / 2 - padX, my - boxH / 2, tw + padX * 2, boxH);
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx - tw / 2 - padX, my - boxH / 2, tw + padX * 2, boxH);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(tag, mx - tw / 2, my + 0.5);
+    }
+  }
+
+  // Custom marker points
+  const r = Math.max(4.0, ptR * 1.9);
+  for (const pt of points) {
+    const p = ptMap.get(pt.id);
+    if (!p) continue;
+    const isPending = pendingId !== null && pt.id === pendingId;
+
+    if (isPending) {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = Math.max(1.2, 1.5 * unit);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 5 * unit, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = isPending ? '#ffffff' : '#facc15';
+    ctx.strokeStyle = '#050d14';
+    ctx.lineWidth = Math.max(1.4, 1.8 * unit);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Small crisp label badge
+    const lbl = p.label;
+    ctx.fillStyle = 'rgba(5, 13, 20, 0.84)';
+    const ltw = ctx.measureText(lbl).width;
+    const lx = p.x + r + 4 * unit;
+    const ly = p.y - fontSize * 0.55;
+    ctx.fillRect(lx - 2 * unit, ly - 1 * unit, ltw + 4 * unit, fontSize + 2 * unit);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(lbl, lx, ly + fontSize * 0.5);
+  }
+  ctx.restore();
+}
+
