@@ -1,5 +1,5 @@
 // Gaze Overlay Studio Service Worker (PWA + controlled cache updates)
-const SW_VERSION = '1.4.2';
+const SW_VERSION = '1.4.3';
 const CACHE_VERSION = `gaze-studio-v${SW_VERSION}`;
 const RUNTIME_CACHE = `gaze-studio-runtime-v${SW_VERSION}`;
 

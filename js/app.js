@@ -198,11 +198,12 @@ const applyAccentColor = (id, persist = false, customHex = null) =>
   applyAccentColorUI({ el, state, eyeDetail, chart, face3d, eye3d, id, persist, customHex });
 
 const pwa = createPWAController({
-  onInstallChange: ({ isInstalled, isInstallable, isIOS }) => {
+  onInstallChange: ({ isInstalled }) => {
     state.pwaInstalled = isInstalled;
-    const showBtn = !isInstalled && (isInstallable || isIOS);
+    const showBtn = !isInstalled;
     if (el.btnInstallApp) el.btnInstallApp.hidden = !showBtn;
     if (el.btnInstallAppDrawer) el.btnInstallAppDrawer.hidden = !showBtn;
+    if (el.btnInstallAppStart) el.btnInstallAppStart.hidden = !showBtn;
     updatePwaStatusUI();
   },
   onUpdateReady: (ready) => {
@@ -1240,12 +1241,20 @@ function bindEvents() {
   // PWA install / update / cache controls
   const handleInstallClick = async () => {
     const res = await pwa.promptInstall();
-    if (res.outcome === 'ios-guide' && el.iosInstallModal) el.iosInstallModal.hidden = false;
+    if ((res.outcome === 'ios-guide' || res.outcome === 'unavailable') && el.iosInstallModal) {
+      el.iosInstallModal.hidden = false;
+    }
   };
   if (el.btnInstallApp) el.btnInstallApp.addEventListener('click', handleInstallClick);
   if (el.btnInstallAppDrawer) el.btnInstallAppDrawer.addEventListener('click', handleInstallClick);
+  if (el.btnInstallAppStart) el.btnInstallAppStart.addEventListener('click', handleInstallClick);
   if (el.btnCloseIosInstall) el.btnCloseIosInstall.addEventListener('click', () => { el.iosInstallModal.hidden = true; });
   if (el.btnDismissIosInstall) el.btnDismissIosInstall.addEventListener('click', () => { el.iosInstallModal.hidden = true; });
+  if (el.iosInstallModal) {
+    el.iosInstallModal.addEventListener('click', (e) => {
+      if (e.target === el.iosInstallModal) el.iosInstallModal.hidden = true;
+    });
+  }
   if (el.btnPwaApplyUpdate) el.btnPwaApplyUpdate.addEventListener('click', () => pwa.applyUpdate());
   if (el.btnPwaDismissUpdate) el.btnPwaDismissUpdate.addEventListener('click', () => { el.pwaUpdateBanner.hidden = true; });
   if (el.btnPwaCheckUpdate) {
@@ -2038,6 +2047,26 @@ function init() {
   updateCodecMeta(el);
   updateStatusPill('manual', t('statusIdle'), '—');
   pwa.init();
+
+  // Handle manifest shortcut launches (?mode=camera | demo | studio)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const launchMode = params.get('mode');
+    if (launchMode === 'camera' || launchMode === 'demo' || launchMode === 'studio') {
+      setStartScreenVisible(false);
+      params.delete('mode');
+      const cleanQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      if (launchMode === 'demo') {
+        loadDemoClip();
+      } else if (launchMode === 'camera') {
+        startCameraRec();
+      }
+    }
+  } catch {
+    // ignore URL parsing errors in restricted environments
+  }
 
   requestAnimationFrame(renderLoop);
   scheduleDetectionLoop();

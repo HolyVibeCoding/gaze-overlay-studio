@@ -41,7 +41,7 @@
 
         <div class="start-title-row">
           <h1 class="start-title" data-i18n="brandTitle">Gaze Overlay Studio</h1>
-          <span class="version-badge" data-app-version>v1.4.2</span>
+          <span class="version-badge" data-app-version>v1.4.3</span>
         </div>
 
         <p class="start-tagline" data-i18n="heroTagline">
@@ -56,6 +56,10 @@
             <span data-i18n="heroRecordCam">Record Camera</span>
           </button>
           <label class="btn btn-hero-secondary file-btn" for="videoFileInput" data-i18n="heroLoadFile">Load Video</label>
+          <button id="btnInstallAppStart" class="btn btn-hero-secondary btn-install-pwa btn-install-start" type="button" data-i18n-title="pwaInstallTitle" title="Install as an app on your device">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3v9m0 0L6.5 8.5M10 12l3.5-3.5M4 14v2h12v-2" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>
+            <span data-i18n="pwaInstall">Install App</span>
+          </button>
         </div>
 
         <label class="start-drop-box" for="videoFileInput" data-i18n="heroDropHint">
@@ -78,7 +82,7 @@
             <rect x="10.6" y="10.6" width="2.8" height="2.8" fill="currentColor" />
           </svg>
           <span class="brand-title" data-i18n="brandTitle">Gaze Overlay Studio</span>
-          <span class="version-badge version-badge-sm" data-app-version>v1.4.2</span>
+          <span class="version-badge version-badge-sm" data-app-version>v1.4.3</span>
         </button>
         <a class="badge-repo" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n-title="githubTitle" title="Open HolyVibeCoding/gaze-overlay-studio on GitHub">HolyVibeCoding</a>
         <span class="badge-heuristic" data-i18n="badgeHeuristic">SIMULATED / HEURISTIC</span>
@@ -706,7 +710,7 @@
               <h3 class="ctrl-heading" data-i18n="headingAbout">About</h3>
               <div class="meta-grid">
                 <span class="meta-k" data-i18n="versionLabel">Version</span>
-                <span class="meta-v" data-app-version>v1.4.2</span>
+                <span class="meta-v" data-app-version>v1.4.3</span>
               </div>
               <p class="ctrl-note" data-i18n="aboutNote">Static zero-build tactical web app for GitHub Pages, desktops, phones, and tablets.</p>
               <a id="githubRepoLink" class="btn btn-compact" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n="githubLink">
@@ -742,18 +746,32 @@
       </div>
     </div>
 
-    <!-- iOS Safari Install Guide Modal -->
+    <!-- Cross-Platform Install App Guide Modal -->
     <div id="iosInstallModal" class="rec-modal-backdrop" hidden>
       <div class="rec-modal ios-install-modal" role="dialog" aria-modal="true" aria-labelledby="iosInstallTitle">
         <div class="rec-modal-header">
-          <h2 id="iosInstallTitle" data-i18n="pwaIosTitle">Install on iPhone / iPad</h2>
+          <h2 id="iosInstallTitle" data-i18n="pwaInstallModalTitle">Install Gaze Overlay Studio</h2>
           <button id="btnCloseIosInstall" class="btn btn-compact btn-icon-only" type="button" aria-label="Close">
             <svg viewBox="0 0 20 20" fill="none"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>
           </button>
         </div>
         <div class="rec-modal-body ios-install-body">
-          <p data-i18n="pwaIosStep1">1. Tap the Share button in Safari toolbar.</p>
-          <p data-i18n="pwaIosStep2">2. Scroll down and tap Add to Home Screen.</p>
+          <div class="install-guide-section">
+            <h3 class="install-guide-title" data-i18n="pwaAndroidTitle">Android (Chrome / Edge / Samsung)</h3>
+            <p data-i18n="pwaAndroidStep1">1. Open the browser menu (⋮) in the top-right corner.</p>
+            <p data-i18n="pwaAndroidStep2">2. Tap Install app or Add to Home screen.</p>
+          </div>
+          <div class="install-guide-section">
+            <h3 class="install-guide-title" data-i18n="pwaIosTitle">Install on iPhone / iPad</h3>
+            <p data-i18n="pwaIosStep1">1. Tap the Share button in Safari toolbar.</p>
+            <p data-i18n="pwaIosStep2">2. Scroll down and tap Add to Home Screen.</p>
+          </div>
+          <div class="install-guide-section">
+            <h3 class="install-guide-title" data-i18n="pwaDesktopTitle">Desktop (Windows / macOS / Linux)</h3>
+            <p data-i18n="pwaDesktopStep1">1. Click the install icon in the Chrome/Edge address bar (or File → Add to Dock in Safari).</p>
+            <p data-i18n="pwaDesktopStep2">2. Confirm to launch in a standalone window with offline cache.</p>
+          </div>
+          <p class="install-guide-note" data-i18n="pwaGuideNote">Works offline after first load. No app store account required.</p>
         </div>
         <div class="rec-modal-actions">
           <button id="btnDismissIosInstall" class="btn btn-primary" type="button" data-i18n="close">Close</button>

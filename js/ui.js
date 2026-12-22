@@ -11,6 +11,7 @@ export function collectElements() {
     startDropZone: document.getElementById('startDropZone'),
     btnStartApp: document.getElementById('btnStartApp'),
     btnStartDemo: document.getElementById('btnStartDemo'),
+    btnInstallAppStart: document.getElementById('btnInstallAppStart'),
     btnBrandHome: document.getElementById('btnBrandHome'),
 
     video: document.getElementById('videoEl'),

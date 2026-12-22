@@ -30,5 +30,46 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Record Camera",
+      "short_name": "Camera",
+      "description": "Launch directly into live camera recording and gaze tracking",
+      "url": "./?mode=camera",
+      "icons": [
+        {
+          "src": "./icons/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Demo Clip",
+      "short_name": "Demo",
+      "description": "Open the studio with the built-in synthetic demo clip",
+      "url": "./?mode=demo",
+      "icons": [
+        {
+          "src": "./icons/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Open Studio",
+      "short_name": "Studio",
+      "description": "Jump straight to the Gaze Overlay Studio workspace",
+      "url": "./?mode=studio",
+      "icons": [
+        {
+          "src": "./icons/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

@@ -3,7 +3,7 @@
 
 export const APP_VERSION =
   (typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string' && window.__APP_VERSION__) ||
-  '1.4.2';
+  '1.4.3';
 
 export const APP_CONFIG = Object.freeze({
   name: 'Gaze Overlay Studio',
