@@ -1,40 +1,40 @@
 // Gaze Overlay Studio Service Worker (PWA + controlled cache updates)
-const SW_VERSION = '__APP_VERSION__';
+const SW_VERSION = '1.4.0';
 const CACHE_VERSION = `gaze-studio-v${SW_VERSION}`;
 const RUNTIME_CACHE = `gaze-studio-runtime-v${SW_VERSION}`;
 
 const APP_SHELL_URLS = [
-  '/',
-  '/index.html',
-  '/styles.css',
-  '/manifest.json',
-  '/version.json',
-  '/icons/icon.svg',
-  '/icons/apple-touch-icon.png',
-  '/icons/pwa-192x192.png',
-  '/icons/pwa-512x512.png',
-  '/icons/pwa-maskable-512x512.png',
-  '/js/app.js',
-  '/js/annotations.js',
-  '/js/config.js',
-  '/js/debugConsole.js',
-  '/js/demo.js',
-  '/js/exporter.js',
-  '/js/i18n.js',
-  '/js/keyframes.js',
-  '/js/models3d.js',
-  '/js/overlay.js',
-  '/js/pwa.js',
-  '/js/recording.js',
-  '/js/storage.js',
-  '/js/telemetry.js',
-  '/js/tracker.js',
-  '/js/ui.js',
-  '/js/vendor/three.module.js',
-  '/js/vendor/three.core.js',
-  '/js/vendor/OrbitControls.js',
-  '/js/vendor/RoomEnvironment.js',
-  '/js/vendor/faceTriangulation.js',
+  './',
+  './index.html',
+  './styles.css',
+  './manifest.json',
+  './version.json',
+  './icons/icon.svg',
+  './icons/apple-touch-icon.png',
+  './icons/pwa-192x192.png',
+  './icons/pwa-512x512.png',
+  './icons/pwa-maskable-512x512.png',
+  './js/app.js',
+  './js/annotations.js',
+  './js/config.js',
+  './js/debugConsole.js',
+  './js/demo.js',
+  './js/exporter.js',
+  './js/i18n.js',
+  './js/keyframes.js',
+  './js/models3d.js',
+  './js/overlay.js',
+  './js/pwa.js',
+  './js/recording.js',
+  './js/storage.js',
+  './js/telemetry.js',
+  './js/tracker.js',
+  './js/ui.js',
+  './js/vendor/three.module.js',
+  './js/vendor/three.core.js',
+  './js/vendor/OrbitControls.js',
+  './js/vendor/RoomEnvironment.js',
+  './js/vendor/faceTriangulation.js',
 ];
 
 function isCacheableResponse(res) {
@@ -140,17 +140,17 @@ self.addEventListener('fetch', (event) => {
   if (!isSameOrigin) return;
 
   // Never serve stale sw.js
-  if (url.pathname === '/sw.js') return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
   // Static icons: cache-first with background refresh
-  if (url.pathname.startsWith('/icons/')) {
+  if (url.pathname.includes('/icons/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
         const net = fetch(req)
           .then((res) => {
             if (isCacheableResponse(res)) {
               const copy = res.clone();
-              caches.open(CACHE_VERSION).then((c) => c.put(url.pathname, copy));
+              caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
             }
             return res;
           })
@@ -162,7 +162,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   // HTML, JS, CSS, manifest: network-first with cache fallback so updates apply reliably
-  const cacheKey = req.mode === 'navigate' ? '/index.html' : url.pathname;
+  const indexUrl = new URL('./index.html', self.registration.scope).href;
+  const cacheKey = req.mode === 'navigate' ? indexUrl : url.pathname;
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -178,7 +179,7 @@ self.addEventListener('fetch', (event) => {
         const fallback = await caches.match(cacheKey);
         if (fallback) return fallback;
         if (req.mode === 'navigate') {
-          return (await caches.match('/index.html')) || Response.error();
+          return (await caches.match(indexUrl)) || Response.error();
         }
         return Response.error();
       })

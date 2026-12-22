@@ -58,7 +58,7 @@ export function createPWAController(callbacks = {}) {
   const registerServiceWorker = async () => {
     if (!('serviceWorker' in navigator)) return;
     try {
-      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
       swReg = reg;
 
       if (reg.active) queryVersion(reg.active);

@@ -2,7 +2,7 @@
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
-Repository: [HolyVibeCoding/gaze-overlay-studio](https://github.com/HolyVibeCoding/gaze-overlay-studio)
+Repository: [HolyVibeCoding/gaze-overlay-studio](https://github.com/HolyVibeCoding/gaze-overlay-studio)  
 Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.

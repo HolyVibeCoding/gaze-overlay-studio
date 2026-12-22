@@ -184,13 +184,33 @@ export class OpticalFlowEyeTracker {
         }
       }
 
+      // Sub-pixel parabolic refinement around integer SAD minimum
+      let subX = bestX;
+      let subY = bestY;
+      if (bestX - 1 - r >= 0 && bestX + 1 + r < w) {
+        const sL = computeSAD(gray, w, bestX - 1, bestY, r, this.template);
+        const sR = computeSAD(gray, w, bestX + 1, bestY, r, this.template);
+        const denomX = 2 * (sL - 2 * bestSAD + sR);
+        if (Math.abs(denomX) > 1e-3) {
+          subX += clampRange((sL - sR) / denomX, -0.5, 0.5);
+        }
+      }
+      if (bestY - 1 - r >= 0 && bestY + 1 + r < h) {
+        const sU = computeSAD(gray, w, bestX, bestY - 1, r, this.template);
+        const sD = computeSAD(gray, w, bestX, bestY + 1, r, this.template);
+        const denomY = 2 * (sU - 2 * bestSAD + sD);
+        if (Math.abs(denomY) > 1e-3) {
+          subY += clampRange((sU - sD) / denomY, -0.5, 0.5);
+        }
+      }
+
       const avgErr = bestSAD / needed;
       this.lastConfidence = Math.max(0, Math.min(1, 1 - avgErr / 65));
 
       if (this.lastConfidence > 0.28) {
-        const nx = bestX / w;
-        const ny = bestY / h;
-        const moveAlpha = this.lastConfidence > 0.55 ? 0.65 : 0.3;
+        const nx = subX / w;
+        const ny = subY / h;
+        const moveAlpha = this.lastConfidence > 0.55 ? 0.68 : 0.32;
         this.anchorX = clamp01(this.anchorX + (nx - this.anchorX) * moveAlpha);
         this.anchorY = clamp01(this.anchorY + (ny - this.anchorY) * moveAlpha);
 
@@ -280,6 +300,16 @@ export class AutoGazeTracker {
     this.kalmanY = new ScalarKalman();
     this.oneEuroX = new OneEuroFilter();
     this.oneEuroY = new OneEuroFilter();
+
+    // Adaptive One-Euro filters for eye centers & head pose (silky reticles + 3D orientation)
+    this.eyeFilters = {
+      ox: new OneEuroFilter(), oy: new OneEuroFilter(), oz: new OneEuroFilter(),
+      lx: new OneEuroFilter(), ly: new OneEuroFilter(), lz: new OneEuroFilter(),
+      rx: new OneEuroFilter(), ry: new OneEuroFilter(), rz: new OneEuroFilter(),
+      yaw: new OneEuroFilter(), pitch: new OneEuroFilter(), roll: new OneEuroFilter(),
+    };
+    this.lastGeomTs = 0;
+
     this.lastRawDX = 0;
     this.lastRawDY = 0;
     this.hasRawSample = false;
@@ -308,6 +338,10 @@ export class AutoGazeTracker {
     this.kalmanY.reset();
     this.oneEuroX.reset();
     this.oneEuroY.reset();
+    if (this.eyeFilters) {
+      for (const key in this.eyeFilters) this.eyeFilters[key].reset();
+    }
+    this.lastGeomTs = 0;
     this.history = [];
     this.lastFilterTs = 0;
   }
@@ -638,12 +672,14 @@ export class AutoGazeTracker {
       this.smoothDY = this.kalmanY.update(calDY, q, rNoise);
     }
 
-    // Micro-tremor damping: gently resist tiny frame-to-frame oscillations
+    // Smoothstep micro-tremor damping: melts tiny oscillations with zero step kink
     if (!snap && this.tremorComp > 0) {
       const delta = Math.hypot(this.smoothDX - this.prevFilteredX, this.smoothDY - this.prevFilteredY);
-      const tremorThresh = 0.014 * (0.4 + this.tremorComp);
-      if (delta < tremorThresh) {
-        const hold = this.tremorComp * 0.65;
+      const tremorThresh = 0.016 * (0.4 + this.tremorComp);
+      if (delta < tremorThresh && tremorThresh > 1e-5) {
+        const u = delta / tremorThresh;
+        const smooth = u * u * (3 - 2 * u);
+        const hold = this.tremorComp * 0.72 * (1 - smooth);
         this.smoothDX = this.prevFilteredX + (this.smoothDX - this.prevFilteredX) * (1 - hold);
         this.smoothDY = this.prevFilteredY + (this.smoothDY - this.prevFilteredY) * (1 - hold);
       }
@@ -757,42 +793,99 @@ export class AutoGazeTracker {
               this.opticalFlow.anchorY = clamp01(origin.y);
               this.opticalFlow.initialized = false;
 
-              const proj = this._projectFullReachTarget(origin, rawDX, rawDY);
               const earLeft = computeEAR(lm, LEFT_EYE_CONTOUR);
               const earRight = computeEAR(lm, RIGHT_EYE_CONTOUR);
               const ear = (earLeft + earRight) * 0.5;
               const isBlink = ear > 0 && ear < 0.19;
-              const pose = estimateHeadPose(lm);
+
+              const geomNow = performance.now();
+              const geomDt = this.lastGeomTs > 0 ? clampRange((geomNow - this.lastGeomTs) / 1000, 0.008, 0.2) : 1 / 30;
+              this.lastGeomTs = geomNow;
+              const sAmt = this.smoothing;
+              const eyeCutoff = clampRange(2.2 * (1 - sAmt) + 0.55, 0.45, 2.8);
+              const eyeBeta = clampRange(6.0 + (1 - sAmt) * 14.0, 4.0, 22.0);
+              const ef = this.eyeFilters;
+
+              const smoothOrigin = {
+                x: ef.ox.update(origin.x, geomDt, eyeCutoff, eyeBeta),
+                y: ef.oy.update(origin.y, geomDt, eyeCutoff, eyeBeta),
+                z: ef.oz.update(origin.z || 0, geomDt, eyeCutoff, eyeBeta),
+              };
+              const smoothLeftEye = leftEye
+                ? {
+                    x: ef.lx.update(leftEye.x, geomDt, eyeCutoff, eyeBeta),
+                    y: ef.ly.update(leftEye.y, geomDt, eyeCutoff, eyeBeta),
+                    z: ef.lz.update(leftEye.z || 0, geomDt, eyeCutoff, eyeBeta),
+                  }
+                : null;
+              const smoothRightEye = rightEye
+                ? {
+                    x: ef.rx.update(rightEye.x, geomDt, eyeCutoff, eyeBeta),
+                    y: ef.ry.update(rightEye.y, geomDt, eyeCutoff, eyeBeta),
+                    z: ef.rz.update(rightEye.z || 0, geomDt, eyeCutoff, eyeBeta),
+                  }
+                : null;
+
+              // During blinks, softly hold previous gaze delta so closing eyelids don't yank vector downward
+              const projRawDX = isBlink && this.hasRawSample ? this.lastRawDX * 0.85 + rawDX * 0.15 : rawDX;
+              const projRawDY = isBlink && this.hasRawSample ? this.lastRawDY * 0.85 + rawDY * 0.15 : rawDY;
+              const proj = this._projectFullReachTarget(smoothOrigin, projRawDX, projRawDY);
+
+              const rawPose = estimateHeadPose(lm);
+              const poseCutoff = clampRange(2.0 * (1 - sAmt) + 0.45, 0.35, 2.5);
+              const pose = {
+                yaw: ef.yaw.update(rawPose.yaw, geomDt, poseCutoff, 0.28),
+                pitch: ef.pitch.update(rawPose.pitch, geomDt, poseCutoff, 0.28),
+                roll: ef.roll.update(rawPose.roll, geomDt, poseCutoff, 0.28),
+              };
               const fix = this._updateFixation(proj.target.x, proj.target.y, isBlink);
 
-              const subtleLandmarks = SUBTLE_LANDMARK_IDS.map((idx) => ({
-                x: lm[idx].x,
-                y: lm[idx].y,
-                z: lm[idx].z || 0,
-              }));
-              const faceContour = FACE_OVAL_IDS.map((idx) => ({
-                x: lm[idx].x,
-                y: lm[idx].y,
-              }));
-              const leftEyelid = LEFT_EYE_CONTOUR.map((idx) => ({ x: lm[idx].x, y: lm[idx].y }));
-              const rightEyelid = RIGHT_EYE_CONTOUR.map((idx) => ({ x: lm[idx].x, y: lm[idx].y }));
-
-              // Copy all 468 canonical 3D face landmarks into the reused Float32Array (zero GC)
+              // Velocity-gated zero-GC adaptive smoothing across all 468 3D landmarks
               const lm468 = this.landmarks468Buf;
+              const minLmAlpha = clampRange(0.55 - sAmt * 0.42, 0.14, 0.58);
+              const wasValid = this.landmarks468Valid;
               for (let i = 0; i < 468; i++) {
                 const p = lm[i];
                 const o = i * 3;
-                lm468[o] = p.x;
-                lm468[o + 1] = p.y;
-                lm468[o + 2] = p.z || 0;
+                const px = p.x;
+                const py = p.y;
+                const pz = p.z || 0;
+                if (!wasValid) {
+                  lm468[o] = px;
+                  lm468[o + 1] = py;
+                  lm468[o + 2] = pz;
+                } else {
+                  const dx = px - lm468[o];
+                  const dy = py - lm468[o + 1];
+                  const dz = pz - lm468[o + 2];
+                  const dist = Math.hypot(dx, dy, dz);
+                  const speedRamp = clampRange((dist - 0.0008) / 0.016, 0, 1);
+                  const alpha = minLmAlpha + (0.94 - minLmAlpha) * (speedRamp * speedRamp * (3 - 2 * speedRamp));
+                  lm468[o] += dx * alpha;
+                  lm468[o + 1] += dy * alpha;
+                  lm468[o + 2] += dz * alpha;
+                }
               }
               this.landmarks468Valid = true;
 
+              // Derive 2D contours & anchors directly from the smoothed 468 buffer for exact 2D/3D lock
+              const subtleLandmarks = SUBTLE_LANDMARK_IDS.map((idx) => ({
+                x: lm468[idx * 3],
+                y: lm468[idx * 3 + 1],
+                z: lm468[idx * 3 + 2],
+              }));
+              const faceContour = FACE_OVAL_IDS.map((idx) => ({
+                x: lm468[idx * 3],
+                y: lm468[idx * 3 + 1],
+              }));
+              const leftEyelid = LEFT_EYE_CONTOUR.map((idx) => ({ x: lm468[idx * 3], y: lm468[idx * 3 + 1] }));
+              const rightEyelid = RIGHT_EYE_CONTOUR.map((idx) => ({ x: lm468[idx * 3], y: lm468[idx * 3 + 1] }));
+
               const detectMs = performance.now() - t0;
               this.lastResult = {
-                eye: origin,
-                leftEye,
-                rightEye,
+                eye: smoothOrigin,
+                leftEye: smoothLeftEye,
+                rightEye: smoothRightEye,
                 target: proj.target,
                 dx: proj.dx,
                 dy: proj.dy,
@@ -1077,7 +1170,8 @@ class ScalarKalman {
       return this.x;
     }
     const innovation = Math.abs(measurement - this.x);
-    const adaptiveQ = innovation > 0.08 ? q * 4.5 : q;
+    const saccadeRatio = Math.min(1, innovation / 0.11);
+    const adaptiveQ = q * (1 + 5.0 * saccadeRatio * saccadeRatio);
     this.p += adaptiveQ;
     const k = this.p / (this.p + r);
     this.x += k * (measurement - this.x);

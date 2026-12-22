@@ -69,7 +69,9 @@ app.get('/manifest.json', (req, res) => {
 
 app.get('/sw.js', (req, res) => {
   const raw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
-  const versioned = raw.replaceAll('__APP_VERSION__', APP_VERSION);
+  const versioned = raw
+    .replaceAll('__APP_VERSION__', APP_VERSION)
+    .replace(/(const\s+SW_VERSION\s*=\s*')[^']*(';)/, `$1${APP_VERSION}$2`);
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Service-Worker-Allowed', '/');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -86,6 +88,7 @@ app.get(['/', '/index.html'], (req, res) => {
   const v = encodeURIComponent(APP_VERSION);
   const html = raw
     .replaceAll('__APP_VERSION__', APP_VERSION)
+    .replace(/(data-app-version>)v[^<]*(<\/span>)/g, `$1v${APP_VERSION}$2`)
     .replace(/(href="styles\.css)(?:\?v=[^"]*)?(")/, `$1?v=${v}$2`)
     .replace(
       /(<script type="module" src="js\/app\.js)(?:\?v=[^"]*)?("><\/script>)/,

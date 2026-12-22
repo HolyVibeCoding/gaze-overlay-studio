@@ -148,14 +148,20 @@ export class EyeDetailRenderer {
       const rx = ((pt.x * sourceWidth - sx) / actualW) * cw;
       const ry = ((pt.y * sourceHeight - sy) / actualH) * ch;
       ctx.save();
-      ctx.strokeStyle = this.accentColor;
-      ctx.globalAlpha = 0.88;
-      ctx.lineWidth = Math.max(1.2, 1.35 * dpr);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(5, 13, 20, 0.65)';
+      ctx.lineWidth = Math.max(2.2, 2.5 * dpr);
       ctx.beginPath();
       ctx.moveTo(rx - tickOuter, ry); ctx.lineTo(rx - tickInner, ry);
       ctx.moveTo(rx + tickInner, ry); ctx.lineTo(rx + tickOuter, ry);
       ctx.moveTo(rx, ry - tickOuter); ctx.lineTo(rx, ry - tickInner);
       ctx.moveTo(rx, ry + tickInner); ctx.lineTo(rx, ry + tickOuter);
+      ctx.stroke();
+
+      ctx.strokeStyle = this.accentColor;
+      ctx.globalAlpha = 0.92;
+      ctx.lineWidth = Math.max(1.2, 1.35 * dpr);
       ctx.stroke();
 
       ctx.beginPath();
@@ -231,7 +237,7 @@ export class MovementChartRenderer {
 
     this.canvas.addEventListener('pointerdown', (e) => {
       this.isScrubbing = true;
-      this.canvas.setPointerCapture(e.pointerId);
+      try { this.canvas.setPointerCapture(e.pointerId); } catch {}
       scrubFromEvent(e);
     });
 
@@ -512,15 +518,67 @@ export class MovementChartRenderer {
 }
 
 function drawSeries(ctx, samples, key, color, padL, plotW, padT, plotH, totalDur, span, dpr) {
+  const n = samples.length;
+  if (n < 2) return;
+
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    xs[i] = padL + Math.min(1, Math.max(0, s.t / totalDur)) * plotW;
+    ys[i] = padT + clampRange(0.5 - s[key] / (span * 2), 0, 1) * plotH;
+  }
+
+  // Fritsch-Carlson monotone cubic tangents (silky curves with zero saccade overshoot)
+  const dx = new Float64Array(n - 1);
+  const dy = new Float64Array(n - 1);
+  const slope = new Float64Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = xs[i + 1] - xs[i];
+    dy[i] = ys[i + 1] - ys[i];
+    slope[i] = dx[i] > 1e-4 ? dy[i] / dx[i] : 0;
+  }
+
+  const m = new Float64Array(n);
+  m[0] = slope[0];
+  m[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      m[i] = 0;
+    } else {
+      m[i] = (slope[i - 1] + slope[i]) * 0.5;
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(slope[i]) < 1e-6) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      const a = m[i] / slope[i];
+      const b = m[i + 1] / slope[i];
+      const sum = a * a + b * b;
+      if (sum > 9) {
+        const t = 3 / Math.sqrt(sum);
+        m[i] = t * a * slope[i];
+        m[i + 1] = t * b * slope[i];
+      }
+    }
+  }
+
   ctx.save();
   ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    const x = padL + Math.min(1, Math.max(0, s.t / totalDur)) * plotW;
-    const norm = clampRange(0.5 - s[key] / (span * 2), 0, 1);
-    const y = padT + norm * plotH;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+  ctx.moveTo(xs[0], ys[0]);
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i];
+    if (h <= 1e-4) {
+      ctx.lineTo(xs[i + 1], ys[i + 1]);
+    } else {
+      const c1x = xs[i] + h / 3;
+      const c1y = ys[i] + (m[i] * h) / 3;
+      const c2x = xs[i + 1] - h / 3;
+      const c2y = ys[i + 1] - (m[i + 1] * h) / 3;
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, xs[i + 1], ys[i + 1]);
+    }
   }
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.9 * dpr;

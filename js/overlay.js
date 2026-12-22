@@ -21,7 +21,7 @@ function hexToRgba(hex, alpha) {
 
 // Lightweight zero-allocation tactical gaze heatmap accumulator (96x54 grid)
 export class GazeHeatmap {
-  constructor(gridW = 96, gridH = 54) {
+  constructor(gridW = 128, gridH = 72) {
     this.gw = gridW;
     this.gh = gridH;
     this.grid = new Float32Array(gridW * gridH);
@@ -74,8 +74,8 @@ export class GazeHeatmap {
 
     const cx = nx * (this.gw - 1);
     const cy = ny * (this.gh - 1);
-    const radius = 5;
-    const sigma2 = 2 * 2.4 * 2.4;
+    const radius = 6;
+    const sigma2 = 2 * 2.8 * 2.8;
     const x0 = Math.max(0, Math.floor(cx - radius));
     const x1 = Math.min(this.gw - 1, Math.ceil(cx + radius));
     const y0 = Math.max(0, Math.floor(cy - radius));
@@ -126,6 +126,7 @@ export class GazeHeatmap {
     ctx.save();
     ctx.globalAlpha = Math.max(0.1, Math.min(0.9, opacity));
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.canvas, 0, 0, width, height);
     ctx.restore();
   }
@@ -181,6 +182,8 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
 
   ctx.save();
   ctx.globalAlpha = alpha;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
   // Layer: Gaze Heatmap (composited underneath crisp tactical reticles & vectors)
   if (showHeatmap && heatmap) {
@@ -190,20 +193,17 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
   // Tactical viewport corner brackets
   drawCornerBrackets(ctx, width, height, unit, lwScale, accent);
 
-  // Layer: Face contour / mesh wireframe
+  // Layer: Face contour / mesh wireframe (smooth closed spline)
   if (showFaceMesh && faceContour && faceContour.length > 2) {
     ctx.save();
-    ctx.strokeStyle = hexToRgba(colLm, 0.52);
-    ctx.lineWidth = Math.max(0.9, 1.15 * unit * lwScale);
-    ctx.beginPath();
-    for (let i = 0; i < faceContour.length; i++) {
-      const p = faceContour[i];
-      const px = p.x * width;
-      const py = p.y * height;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    traceSmoothClosedSpline(ctx, faceContour, width, height);
+    ctx.strokeStyle = 'rgba(5, 13, 20, 0.42)';
+    ctx.lineWidth = Math.max(1.8, 2.3 * unit * lwScale);
+    ctx.stroke();
+    ctx.strokeStyle = hexToRgba(colLm, 0.62);
+    ctx.lineWidth = Math.max(0.95, 1.2 * unit * lwScale);
     ctx.stroke();
 
     // Subtle facial cross-axes if anchor landmarks exist
@@ -253,15 +253,20 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
   // Layer: Interpupillary axis
   if (showIpAxis && leftPx && rightPx) {
     ctx.save();
-    const grad = ctx.createLinearGradient(leftPx.x, leftPx.y, rightPx.x, rightPx.y);
-    grad.addColorStop(0, hexToRgba(colL, 0.75));
-    grad.addColorStop(1, hexToRgba(colR, 0.75));
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = Math.max(1, 1.25 * unit * lwScale);
-    ctx.setLineDash([4 * unit, 3 * unit]);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(5, 13, 20, 0.5)';
+    ctx.lineWidth = Math.max(2.0, 2.4 * unit * lwScale);
+    ctx.setLineDash([4.5 * unit, 3.2 * unit]);
     ctx.beginPath();
     ctx.moveTo(leftPx.x, leftPx.y);
     ctx.lineTo(rightPx.x, rightPx.y);
+    ctx.stroke();
+
+    const grad = ctx.createLinearGradient(leftPx.x, leftPx.y, rightPx.x, rightPx.y);
+    grad.addColorStop(0, hexToRgba(colL, 0.85));
+    grad.addColorStop(1, hexToRgba(colR, 0.85));
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = Math.max(1.05, 1.3 * unit * lwScale);
     ctx.stroke();
     ctx.restore();
   }
@@ -288,10 +293,21 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
       const ey = targetPx.y - Math.sin(angle) * Math.min(endGap, dist * 0.25);
 
       ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Crisp dark contrast halo so thin vector stays sharp over bright highlights
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.strokeStyle = 'rgba(5, 13, 20, 0.56)';
+      ctx.lineWidth = Math.max(2.4, 3.6 * unit * lwScale);
+      ctx.stroke();
+
       const grad = ctx.createLinearGradient(sx, sy, ex, ey);
-      grad.addColorStop(0, hexToRgba(colVec, 0.96));
-      grad.addColorStop(0.58, 'rgba(230, 246, 250, 0.90)');
-      grad.addColorStop(1, 'rgba(245, 158, 11, 0.96)');
+      grad.addColorStop(0, hexToRgba(colVec, 0.98));
+      grad.addColorStop(0.58, 'rgba(230, 246, 250, 0.94)');
+      grad.addColorStop(1, 'rgba(245, 158, 11, 0.98)');
 
       if (glow > 0) {
         ctx.shadowColor = hexToRgba(colVec, 0.72);
@@ -302,7 +318,7 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
       ctx.moveTo(sx, sy);
       ctx.lineTo(ex, ey);
       ctx.strokeStyle = grad;
-      ctx.lineWidth = Math.max(1.0, 2.0 * unit * lwScale);
+      ctx.lineWidth = Math.max(1.15, 2.05 * unit * lwScale);
       ctx.stroke();
 
       // Directional tactical chevron at 58% along vector
@@ -314,8 +330,11 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
       ctx.moveTo(mx - Math.cos(angle - 0.52) * chevSize, my - Math.sin(angle - 0.52) * chevSize);
       ctx.lineTo(mx + Math.cos(angle) * (chevSize * 0.58), my + Math.sin(angle) * (chevSize * 0.58));
       ctx.lineTo(mx - Math.cos(angle + 0.52) * chevSize, my - Math.sin(angle + 0.52) * chevSize);
+      ctx.strokeStyle = 'rgba(5, 13, 20, 0.65)';
+      ctx.lineWidth = Math.max(2.2, 2.9 * unit * lwScale);
+      ctx.stroke();
       ctx.strokeStyle = COLOR_CORE;
-      ctx.lineWidth = Math.max(1.0, 1.6 * unit * lwScale);
+      ctx.lineWidth = Math.max(1.05, 1.6 * unit * lwScale);
       ctx.stroke();
       ctx.restore();
 
@@ -374,18 +393,35 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
   ctx.restore();
 }
 
-function drawContourLoop(ctx, pts, w, h, color, lineWidth, alpha) {
-  ctx.save();
-  ctx.strokeStyle = hexToRgba(color, alpha);
-  ctx.lineWidth = Math.max(0.8, lineWidth);
+function traceSmoothClosedSpline(ctx, pts, w, h) {
+  const n = pts.length;
+  if (n < 3) return;
+  const startMx = ((pts[n - 1].x + pts[0].x) * 0.5) * w;
+  const startMy = ((pts[n - 1].y + pts[0].y) * 0.5) * h;
   ctx.beginPath();
-  for (let i = 0; i < pts.length; i++) {
-    const px = pts[i].x * w;
-    const py = pts[i].y * h;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+  ctx.moveTo(startMx, startMy);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const next = pts[(i + 1) % n];
+    const cx = p.x * w;
+    const cy = p.y * h;
+    const mx = ((p.x + next.x) * 0.5) * w;
+    const my = ((p.y + next.y) * 0.5) * h;
+    ctx.quadraticCurveTo(cx, cy, mx, my);
   }
   ctx.closePath();
+}
+
+function drawContourLoop(ctx, pts, w, h, color, lineWidth, alpha) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  traceSmoothClosedSpline(ctx, pts, w, h);
+  ctx.strokeStyle = 'rgba(5, 13, 20, 0.48)';
+  ctx.lineWidth = Math.max(1.8, lineWidth * 1.9);
+  ctx.stroke();
+  ctx.strokeStyle = hexToRgba(color, alpha);
+  ctx.lineWidth = Math.max(0.85, lineWidth);
   ctx.stroke();
   ctx.restore();
 }
@@ -595,6 +631,8 @@ function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, p
   }
 
   ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   // Connecting measurement lines
   const fontSize = Math.max(9.5, Math.round(9.5 * unit));
   ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
