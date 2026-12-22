@@ -283,7 +283,7 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
     const dy = targetPx.y - eyePx.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 4) {
+    if (dist > 1.5) {
       const angle = Math.atan2(dy, dx);
       const startGap = (leftPx && rightPx ? 10 : 22) * unit;
       const endGap = 15 * unit;

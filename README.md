@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.4.0`
+# Gaze Overlay Studio `v1.4.1`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.4.0`)
+## Key Features (`v1.4.1`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -68,6 +68,14 @@ npm run lint    # Same syntax validation suite
 ```
 
 ## Changelog
+
+### `v1.4.1`
+- **Frame-Locked Sync & Zero-Lag Gaze Response**:
+  - Fixed false-positive blink freeze during downward gaze (`isBlink` lowered from EAR `< 0.19` to `< 0.145`, brief `<= 3`-frame hold only for deep blinks `< 0.13`).
+  - Re-tuned One-Euro filter `beta`/`minCutoff` for normalized iris deltas so gaze vectors stay rock-steady on fixation yet snap smoothly with zero lag during fast saccades.
+  - Reduced micro-tremor threshold (`0.0045`) and cap (`0.42`) so intentional eye motion never stalls and then jumps.
+  - Balanced vertical `irisOffset` sensitivity (`eyeW * 0.48`) and lowered vector visibility threshold (`1.5px`) so downward glances never disappear.
+  - Added synchronous frame-locked detection right before drawing each new camera/video frame inside `renderLoop` and sped up 468-landmark smoothing ramp.
 
 ### `v1.4.0`
 - **QA & Responsive Polish**:

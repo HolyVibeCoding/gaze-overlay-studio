@@ -1614,7 +1614,8 @@ function renderLoop() {
     }
 
     const camTime = el.cameraPreview.currentTime;
-    if (camTime !== state.cameraLastVideoTime) {
+    const camFrameChanged = camTime !== state.cameraLastVideoTime;
+    if (camFrameChanged) {
       state.cameraLastVideoTime = camTime;
       state.cameraFrameSeq++;
       rawFrameCtx.drawImage(el.cameraPreview, 0, 0, cw, ch);
@@ -1624,7 +1625,12 @@ function renderLoop() {
     const camMode = state.cameraCaptureMode || 'clean';
     if (camMode === 'overlay' || camMode === '3d') {
       const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
-      if (now - state.cameraLastDetectTs >= state.adaptiveIntervalMs && !tracker.isDetecting) {
+      // Frame-locked sync: detect immediately when a new camera frame arrives (respecting gentle min floor)
+      const camMinInterval = Math.max(10, Math.min(state.adaptiveIntervalMs || preset.intervalMs, 28));
+      const dueForDetect = camFrameChanged
+        ? now - state.cameraLastDetectTs >= camMinInterval
+        : now - state.cameraLastDetectTs >= (state.adaptiveIntervalMs || preset.intervalMs);
+      if (dueForDetect && !tracker.isDetecting) {
         const res = tracker.detect(rawFrameCanvas, cw, ch, {
           analysisRes: preset.analysisRes,
           seedEye: state.manualEye,
@@ -1763,13 +1769,25 @@ function renderLoop() {
         }
 
         const sourceEl = state.sourceType === 'demo' ? demoPlayer.tick() : el.video;
-        if (frameChanged || state.needsFrameSync || state.rawFrameTime < 0) {
+        const needNewFrame = frameChanged || state.needsFrameSync || state.rawFrameTime < 0;
+        if (needNewFrame) {
           rawFrameCtx.drawImage(sourceEl, 0, 0, w, h);
           state.rawFrameTime = curTime;
         }
+        const wasFrameSync = state.needsFrameSync;
         state.needsFrameSync = false;
         state.forceRender = false;
         syncTimelineUI(el, curTime, dur);
+
+        // Synchronous frame-locked detection so the gaze vector always matches the frame currently drawn
+        if (state.trackingMode === 'auto' && needNewFrame && !tracker.isDetecting) {
+          const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
+          const minSyncGap = Math.max(10, Math.min(state.adaptiveIntervalMs || preset.intervalMs, 30));
+          if (wasFrameSync || now - (state.cameraLastDetectTs || 0) >= minSyncGap) {
+            runDetectionStep(preset);
+            state.cameraLastDetectTs = now;
+          }
+        }
 
         let tracking = state.lastTracking;
         let engineBadge = '—';

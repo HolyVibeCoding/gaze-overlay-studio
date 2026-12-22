@@ -309,6 +309,7 @@ export class AutoGazeTracker {
       yaw: new OneEuroFilter(), pitch: new OneEuroFilter(), roll: new OneEuroFilter(),
     };
     this.lastGeomTs = 0;
+    this.blinkHoldFrames = 0;
 
     this.lastRawDX = 0;
     this.lastRawDY = 0;
@@ -342,6 +343,7 @@ export class AutoGazeTracker {
       for (const key in this.eyeFilters) this.eyeFilters[key].reset();
     }
     this.lastGeomTs = 0;
+    this.blinkHoldFrames = 0;
     this.history = [];
     this.lastFilterTs = 0;
   }
@@ -657,29 +659,30 @@ export class AutoGazeTracker {
       this.oneEuroX.snap(calDX);
       this.oneEuroY.snap(calDY);
     } else if (this.filterType === 'one-euro') {
-      const minCutoff = clampRange(2.4 * (1 - this.smoothing) + 0.35, 0.25, 3.0);
-      const beta = clampRange(0.18 + (1 - this.smoothing) * 0.6, 0.05, 1.0);
-      this.smoothDX = this.oneEuroX.update(calDX, dtSec, minCutoff, beta);
-      this.smoothDY = this.oneEuroY.update(calDY, dtSec, minCutoff, beta);
+      // Properly scaled for normalized iris deltas (~0.01..0.15): steady on fixation, zero-lag on saccades
+      const minCutoff = clampRange(3.2 * (1 - this.smoothing) + 1.1, 0.9, 3.8);
+      const beta = clampRange(8.0 + (1 - this.smoothing) * 28.0, 6.0, 36.0);
+      this.smoothDX = this.oneEuroX.update(calDX, dtSec, minCutoff, beta, 1.5);
+      this.smoothDY = this.oneEuroY.update(calDY, dtSec, minCutoff, beta, 1.5);
     } else if (this.filterType === 'ema') {
-      const alpha = clampRange(1 - this.smoothing * 0.85, 0.08, 0.92);
+      const alpha = clampRange(1 - this.smoothing * 0.65, 0.25, 0.96);
       this.smoothDX += (calDX - this.smoothDX) * alpha;
       this.smoothDY += (calDY - this.smoothDY) * alpha;
     } else {
-      const q = clampRange(0.08 * (1 - this.smoothing) + 0.004, 0.004, 0.09);
-      const rNoise = clampRange(0.015 + this.smoothing * 0.14, 0.015, 0.18);
+      const q = clampRange(0.14 * (1 - this.smoothing) + 0.012, 0.012, 0.16);
+      const rNoise = clampRange(0.01 + this.smoothing * 0.08, 0.01, 0.1);
       this.smoothDX = this.kalmanX.update(calDX, q, rNoise);
       this.smoothDY = this.kalmanY.update(calDY, q, rNoise);
     }
 
-    // Smoothstep micro-tremor damping: melts tiny oscillations with zero step kink
+    // Gentle smoothstep micro-tremor damping only for true tiny shimmer (never delays saccades)
     if (!snap && this.tremorComp > 0) {
       const delta = Math.hypot(this.smoothDX - this.prevFilteredX, this.smoothDY - this.prevFilteredY);
-      const tremorThresh = 0.016 * (0.4 + this.tremorComp);
+      const tremorThresh = 0.0045 * (0.4 + this.tremorComp);
       if (delta < tremorThresh && tremorThresh > 1e-5) {
         const u = delta / tremorThresh;
         const smooth = u * u * (3 - 2 * u);
-        const hold = this.tremorComp * 0.72 * (1 - smooth);
+        const hold = this.tremorComp * 0.42 * (1 - smooth);
         this.smoothDX = this.prevFilteredX + (this.smoothDX - this.prevFilteredX) * (1 - hold);
         this.smoothDY = this.prevFilteredY + (this.smoothDY - this.prevFilteredY) * (1 - hold);
       }
@@ -796,53 +799,58 @@ export class AutoGazeTracker {
               const earLeft = computeEAR(lm, LEFT_EYE_CONTOUR);
               const earRight = computeEAR(lm, RIGHT_EYE_CONTOUR);
               const ear = (earLeft + earRight) * 0.5;
-              const isBlink = ear > 0 && ear < 0.19;
+              // Looking down naturally lowers upper eyelid (EAR ~0.15..0.19); only treat EAR < 0.145 as a real blink
+              const isBlink = ear > 0 && ear < 0.145;
+              const isDeepBlink = ear > 0 && ear < 0.13;
+              if (isDeepBlink) this.blinkHoldFrames++;
+              else this.blinkHoldFrames = 0;
 
               const geomNow = performance.now();
               const geomDt = this.lastGeomTs > 0 ? clampRange((geomNow - this.lastGeomTs) / 1000, 0.008, 0.2) : 1 / 30;
               this.lastGeomTs = geomNow;
               const sAmt = this.smoothing;
-              const eyeCutoff = clampRange(2.2 * (1 - sAmt) + 0.55, 0.45, 2.8);
-              const eyeBeta = clampRange(6.0 + (1 - sAmt) * 14.0, 4.0, 22.0);
+              const eyeCutoff = clampRange(3.2 * (1 - sAmt) + 1.2, 1.0, 4.0);
+              const eyeBeta = clampRange(12.0 + (1 - sAmt) * 28.0, 10.0, 40.0);
               const ef = this.eyeFilters;
 
               const smoothOrigin = {
-                x: ef.ox.update(origin.x, geomDt, eyeCutoff, eyeBeta),
-                y: ef.oy.update(origin.y, geomDt, eyeCutoff, eyeBeta),
-                z: ef.oz.update(origin.z || 0, geomDt, eyeCutoff, eyeBeta),
+                x: ef.ox.update(origin.x, geomDt, eyeCutoff, eyeBeta, 1.5),
+                y: ef.oy.update(origin.y, geomDt, eyeCutoff, eyeBeta, 1.5),
+                z: ef.oz.update(origin.z || 0, geomDt, eyeCutoff, eyeBeta, 1.5),
               };
               const smoothLeftEye = leftEye
                 ? {
-                    x: ef.lx.update(leftEye.x, geomDt, eyeCutoff, eyeBeta),
-                    y: ef.ly.update(leftEye.y, geomDt, eyeCutoff, eyeBeta),
-                    z: ef.lz.update(leftEye.z || 0, geomDt, eyeCutoff, eyeBeta),
+                    x: ef.lx.update(leftEye.x, geomDt, eyeCutoff, eyeBeta, 1.5),
+                    y: ef.ly.update(leftEye.y, geomDt, eyeCutoff, eyeBeta, 1.5),
+                    z: ef.lz.update(leftEye.z || 0, geomDt, eyeCutoff, eyeBeta, 1.5),
                   }
                 : null;
               const smoothRightEye = rightEye
                 ? {
-                    x: ef.rx.update(rightEye.x, geomDt, eyeCutoff, eyeBeta),
-                    y: ef.ry.update(rightEye.y, geomDt, eyeCutoff, eyeBeta),
-                    z: ef.rz.update(rightEye.z || 0, geomDt, eyeCutoff, eyeBeta),
+                    x: ef.rx.update(rightEye.x, geomDt, eyeCutoff, eyeBeta, 1.5),
+                    y: ef.ry.update(rightEye.y, geomDt, eyeCutoff, eyeBeta, 1.5),
+                    z: ef.rz.update(rightEye.z || 0, geomDt, eyeCutoff, eyeBeta, 1.5),
                   }
                 : null;
 
-              // During blinks, softly hold previous gaze delta so closing eyelids don't yank vector downward
-              const projRawDX = isBlink && this.hasRawSample ? this.lastRawDX * 0.85 + rawDX * 0.15 : rawDX;
-              const projRawDY = isBlink && this.hasRawSample ? this.lastRawDY * 0.85 + rawDY * 0.15 : rawDY;
+              // Only briefly hold gaze during a genuine deep blink (<= 3 frames); never freeze sustained downward gaze
+              const holdForBlink = isDeepBlink && this.blinkHoldFrames <= 3 && this.hasRawSample;
+              const projRawDX = holdForBlink ? this.lastRawDX * 0.7 + rawDX * 0.3 : rawDX;
+              const projRawDY = holdForBlink ? this.lastRawDY * 0.7 + rawDY * 0.3 : rawDY;
               const proj = this._projectFullReachTarget(smoothOrigin, projRawDX, projRawDY);
 
               const rawPose = estimateHeadPose(lm);
-              const poseCutoff = clampRange(2.0 * (1 - sAmt) + 0.45, 0.35, 2.5);
+              const poseCutoff = clampRange(2.8 * (1 - sAmt) + 0.9, 0.8, 3.4);
               const pose = {
-                yaw: ef.yaw.update(rawPose.yaw, geomDt, poseCutoff, 0.28),
-                pitch: ef.pitch.update(rawPose.pitch, geomDt, poseCutoff, 0.28),
-                roll: ef.roll.update(rawPose.roll, geomDt, poseCutoff, 0.28),
+                yaw: ef.yaw.update(rawPose.yaw, geomDt, poseCutoff, 0.65, 1.5),
+                pitch: ef.pitch.update(rawPose.pitch, geomDt, poseCutoff, 0.65, 1.5),
+                roll: ef.roll.update(rawPose.roll, geomDt, poseCutoff, 0.65, 1.5),
               };
               const fix = this._updateFixation(proj.target.x, proj.target.y, isBlink);
 
-              // Velocity-gated zero-GC adaptive smoothing across all 468 3D landmarks
+              // Velocity-gated zero-GC adaptive smoothing across all 468 3D landmarks (fast lock, zero trailing)
               const lm468 = this.landmarks468Buf;
-              const minLmAlpha = clampRange(0.55 - sAmt * 0.42, 0.14, 0.58);
+              const minLmAlpha = clampRange(0.68 - sAmt * 0.34, 0.28, 0.72);
               const wasValid = this.landmarks468Valid;
               for (let i = 0; i < 468; i++) {
                 const p = lm[i];
@@ -859,8 +867,8 @@ export class AutoGazeTracker {
                   const dy = py - lm468[o + 1];
                   const dz = pz - lm468[o + 2];
                   const dist = Math.hypot(dx, dy, dz);
-                  const speedRamp = clampRange((dist - 0.0008) / 0.016, 0, 1);
-                  const alpha = minLmAlpha + (0.94 - minLmAlpha) * (speedRamp * speedRamp * (3 - 2 * speedRamp));
+                  const speedRamp = clampRange((dist - 0.0005) / 0.008, 0, 1);
+                  const alpha = minLmAlpha + (0.98 - minLmAlpha) * (speedRamp * speedRamp * (3 - 2 * speedRamp));
                   lm468[o] += dx * alpha;
                   lm468[o + 1] += dy * alpha;
                   lm468[o + 2] += dz * alpha;
@@ -1047,7 +1055,7 @@ export function irisOffset(iris, inner, outer) {
 
   return {
     dx: localX / eyeW,
-    dy: localY / (eyeW * 0.68),
+    dy: localY / (eyeW * 0.48),
   };
 }
 
