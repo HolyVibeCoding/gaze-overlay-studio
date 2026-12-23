@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.6.3`
+# Gaze Overlay Studio `v1.7.1`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.6.3`)
+## Key Features (`v1.7.1`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -70,11 +70,30 @@ npm run lint    # Same syntax validation suite
 ## Android APK (Automated GitHub Actions Build)
 
 Push to `main` (or run **Actions → Build Android APK → Run workflow** manually in GitHub) to automatically build a ready-to-install Capacitor 7 `.apk` (`gaze-overlay-studio-v<version>-debug.apk`):
-- Uses `capacitor.config.json`, `scripts/prepare-android.mjs`, `scripts/configure-android.mjs`, and `.github/workflows/build-android-apk.yml`.
-- Automatically configures `CAMERA`, `RECORD_AUDIO`, and `MODIFY_AUDIO_SETTINGS` permissions, syncs `versionName`/`versionCode` from `package.json`, applies the dark tactical launcher icon, and uploads the APK as a downloadable workflow artifact.
+- Uses `capacitor.config.json`, `scripts/prepare-android.mjs`, `scripts/configure-android.mjs`, `android-native/`, and `.github/workflows/build-android-apk.yml`.
+- Automatically configures `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`, and `POST_NOTIFICATIONS` permissions, syncs `versionName`/`versionCode` from `package.json`, applies the dark tactical launcher icon, enables Kotlin `2.0.21`, registers `GazeAccessibilityService` & `GazeSystemOverlayPlugin`, and uploads the APK as a downloadable workflow artifact.
 - Pushing a `v*` git tag also attaches the `.apk` directly to the GitHub Release.
 
+## Android System-Wide Kotlin (`v1.7.0`)
+
+Inside the Android APK, native Kotlin files in `android-native/` enable floating the crosshair and dispatching nod-to-click taps over **every** Android app:
+- **`GazeAccessibilityService.kt`**: draws a floating 48dp crosshair via `TYPE_ACCESSIBILITY_OVERLAY` (non-focusable, non-touchable) and dispatches real OS-level taps via `GestureDescription` (`45ms` stroke). Does not inspect or log content of other apps (`canRetrieveWindowContent="false"`).
+- **`GazeSystemOverlayPlugin.kt`**: Capacitor 7 plugin (`GazeSystemOverlay`) exposing `getStatus`, `requestOverlayPermission`, `openAccessibilitySettings`, `setReticlePosition`, `hideReticle`, and `clickAt`.
+- **`js/nativeBridge.js`**: automatic bridge connecting the web UI to `GazeSystemOverlay` when running inside the APK.
+- **After installing the APK**: open **Settings → Accessibility → Gaze Overlay Studio** (and grant Overlay permission if prompted on older Android versions), then enable **Draw & click over all Android apps** inside the app's Tracking drawer.
+
 ## Changelog
+
+### `v1.7.1`
+- **Vertical Gaze Auto-Centering & Triple-Blink Click (`js/dwellCursor.js`, `index.html`, `js/ui.js`, `js/app.js`, `js/i18n.js`)**:
+  - **Fixed top-edge pinning**: `GazeDwellCursor` now reads unclamped `rawDX` / `rawDY` directly from `tracker.js` (eliminating double-gain saturation) and auto-calibrates your personal neutral center (`rawDX`, `rawDY`, `yaw`, `pitch`) over the first 8 valid frames so anatomical iris offset and phone angle never pin the reticle at the top. Added a **Recenter Gaze** button (`#btnRecenterGaze`) for 1-tap re-zeroing.
+  - **Triple-Blink Click (replaces head-nod click)**: blink **3 times in a row** (`1/3`, `2/3`, `CLICK ✓`) within `950ms` between blinks to click. Uses adaptive `EAR` baseline hysteresis and **Pre-Blink Position Lock** (~`180ms` before the 1st blink) so blinking never shifts your aim off the target (works both inside the web app and via native Kotlin `GazeSystemOverlay` on Android).
+
+### `v1.7.0`
+- **Major Feature Release — Native Kotlin System-Wide Control for Android APK (`android-native/`, `js/nativeBridge.js`, `scripts/configure-android.mjs`)**:
+  - Added `GazeAccessibilityService.kt`, `GazeSystemOverlayPlugin.kt`, and `gaze_accessibility_service.xml` to draw a floating crosshair over all Android apps and dispatch real OS-level taps via `GestureDescription`.
+  - Updated `scripts/configure-android.mjs` to automatically inject overlay/foreground-service permissions, register `GazeAccessibilityService` in `AndroidManifest.xml`, copy Kotlin & XML sources, add `gaze_accessibility_description` to `strings.xml`, configure Kotlin `2.0.21` in Gradle (matching Java target version), and register `GazeSystemOverlayPlugin` in `MainActivity.java` before `super.onCreate()`.
+  - Added `js/nativeBridge.js`, **System-Wide Control (Android APK)** controls in the Tracking drawer (`#sysOverlayStatusVal`, `#chkSystemWideMode`, `#btnSysOverlayPerm`, `#btnSysAccessibility`), live reticle `onMove` forwarding + unconditional `onNodClick` coordinates in `js/dwellCursor.js`, offline caching in `sw.js`, and matching `EN / UK / RU` translations.
 
 ### `v1.6.3`
 - **Pure Free Gaze Reticle & Pre-Nod Lock Click (`js/dwellCursor.js`, `styles.css`, `index.html`, `js/app.js`, `js/i18n.js`)**:

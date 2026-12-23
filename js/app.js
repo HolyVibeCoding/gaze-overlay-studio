@@ -20,6 +20,15 @@ import { createTranslator } from './i18n.js';
 import { createPWAController } from './pwa.js';
 import { ScanpathTracker, AoiManager, FatigueMonitor, TelemetryCsvLogger } from './analytics.js';
 import { GazeDwellCursor } from './dwellCursor.js';
+import {
+  isNativeAndroidBridgeAvailable,
+  getSystemOverlayStatus,
+  requestSystemOverlayPermission,
+  openSystemAccessibilitySettings,
+  sendSystemReticle,
+  hideSystemReticle,
+  dispatchSystemClick,
+} from './nativeBridge.js';
 import { loadSettings, saveSettings, clearSettings } from './storage.js';
 import {
   serializeAnnotations,
@@ -131,6 +140,19 @@ const dwellCursor = new GazeDwellCursor({
       el.btnDwellQuick.classList.toggle('active', enabled);
       el.btnDwellQuick.setAttribute('aria-pressed', String(enabled));
     }
+    if (!enabled) {
+      hideSystemReticle();
+    }
+  },
+  onMove: ({ nx, ny, visible }) => {
+    if (state.systemWideMode && isNativeAndroidBridgeAvailable()) {
+      sendSystemReticle(nx, ny, visible);
+    }
+  },
+  onNodClick: (_targetEl, coords) => {
+    if (state.systemWideMode && coords && isNativeAndroidBridgeAvailable()) {
+      dispatchSystemClick(coords.nx, coords.ny);
+    }
   },
   onError: (msg) => {
     showToast(t('toastDwellCamErr', { err: msg || 'permission denied' }), 4200);
@@ -176,6 +198,13 @@ const state = {
   isCameraRecording: false,
   isScreenSharing: false,
   screenStream: null,
+  systemWideMode: false,
+  systemOverlayStatus: {
+    supported: false,
+    overlayPermission: false,
+    accessibilityEnabled: false,
+    running: false,
+  },
   manualEye: { x: 0.45, y: 0.42 },
   manualTarget: { x: 0.62, y: 0.46 },
   autoTargetOverride: null,
@@ -484,10 +513,29 @@ function applySettingsToUI(settings) {
   updateModeUI();
 }
 
+function updateSystemOverlayStatusUI() {
+  if (!el.sysOverlayStatusVal) return;
+  const st = state.systemOverlayStatus;
+  if (!st?.supported) {
+    el.sysOverlayStatusVal.textContent = t('sysWideWebNote');
+    return;
+  }
+  el.sysOverlayStatusVal.textContent = st.running || st.accessibilityEnabled
+    ? t('sysWideReady')
+    : t('sysWideOff');
+}
+
+async function refreshSystemOverlayStatus() {
+  state.systemOverlayStatus = await getSystemOverlayStatus();
+  updateSystemOverlayStatusUI();
+  return state.systemOverlayStatus;
+}
+
 function applyTranslations() {
   applyTranslationsDOM({ el, i18n, t, eyeDetail, chart, recorder });
   updateCodecMeta(el);
   updatePwaStatusUI();
+  updateSystemOverlayStatusUI();
   updateAudioMeta();
   updateModeUI();
   updateDiagnosticsUI();
@@ -1418,6 +1466,65 @@ function bindEvents() {
   };
   if (el.chkDwellCursor) el.chkDwellCursor.addEventListener('change', () => toggleDwell(el.chkDwellCursor.checked));
   if (el.btnDwellQuick) el.btnDwellQuick.addEventListener('click', () => toggleDwell(null));
+  if (el.btnRecenterGaze) {
+    el.btnRecenterGaze.addEventListener('click', () => {
+      dwellCursor.recenter();
+      showToast(t('toastGazeRecentered'));
+    });
+  }
+
+  if (el.chkSystemWideMode) {
+    el.chkSystemWideMode.addEventListener('change', async () => {
+      const wantOn = Boolean(el.chkSystemWideMode.checked);
+      if (!wantOn) {
+        state.systemWideMode = false;
+        hideSystemReticle();
+        return;
+      }
+      if (!isNativeAndroidBridgeAvailable()) {
+        el.chkSystemWideMode.checked = false;
+        state.systemWideMode = false;
+        showToast(t('toastSysWideNeedsApk'), 4200);
+        return;
+      }
+      const st = await refreshSystemOverlayStatus();
+      if (!st.running && !st.accessibilityEnabled) {
+        el.chkSystemWideMode.checked = false;
+        state.systemWideMode = false;
+        showToast(t('toastSysWideNeedsAccess'), 4200);
+        return;
+      }
+      state.systemWideMode = true;
+      if (!dwellCursor.isEnabled()) {
+        await toggleDwell(true);
+      }
+    });
+  }
+  if (el.btnSysOverlayPerm) {
+    el.btnSysOverlayPerm.addEventListener('click', async () => {
+      if (!isNativeAndroidBridgeAvailable()) {
+        showToast(t('toastSysWideNeedsApk'), 4200);
+        return;
+      }
+      await requestSystemOverlayPermission();
+      setTimeout(() => refreshSystemOverlayStatus(), 600);
+    });
+  }
+  if (el.btnSysAccessibility) {
+    el.btnSysAccessibility.addEventListener('click', async () => {
+      if (!isNativeAndroidBridgeAvailable()) {
+        showToast(t('toastSysWideNeedsApk'), 4200);
+        return;
+      }
+      await openSystemAccessibilitySettings();
+      setTimeout(() => refreshSystemOverlayStatus(), 600);
+    });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isNativeAndroidBridgeAvailable()) {
+      refreshSystemOverlayStatus();
+    }
+  });
 
   if (el.btnExportCsv) {
     el.btnExportCsv.addEventListener('click', () => {
@@ -2453,6 +2560,7 @@ function init() {
   updateCodecMeta(el);
   updateStatusPill('manual', t('statusIdle'), '—');
   pwa.init();
+  refreshSystemOverlayStatus();
 
   // Strip temporary cache-bust query param and handle manifest shortcut launches (?mode=camera | demo | studio)
   try {

@@ -13,13 +13,13 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>Gaze Overlay Studio</title>
-  <link rel="manifest" href="./manifest.json?v=1.6.3" />
+  <link rel="manifest" href="./manifest.json?v=1.7.1" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/pwa-192x192.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="./icons/pwa-512x512.png" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="shortcut icon" href="./icons/pwa-192x192.png" />
-  <link rel="stylesheet" href="styles.css?v=1.6.3" />
+  <link rel="stylesheet" href="styles.css?v=1.7.1" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -44,7 +44,7 @@
 
         <div class="start-title-row">
           <h1 class="start-title" data-i18n="brandTitle">Gaze Overlay Studio</h1>
-          <span class="version-badge" data-app-version>v1.6.3</span>
+          <span class="version-badge" data-app-version>v1.7.1</span>
         </div>
 
         <p class="start-tagline" data-i18n="heroTagline">
@@ -89,7 +89,7 @@
             <rect x="10.6" y="10.6" width="2.8" height="2.8" fill="currentColor" />
           </svg>
           <span class="brand-title" data-i18n="brandTitle">Gaze Overlay Studio</span>
-          <span class="version-badge version-badge-sm" data-app-version>v1.6.3</span>
+          <span class="version-badge version-badge-sm" data-app-version>v1.7.1</span>
         </button>
         <a class="badge-repo" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n-title="githubTitle" title="Open HolyVibeCoding/gaze-overlay-studio on GitHub">HolyVibeCoding</a>
         <span class="badge-heuristic" data-i18n="badgeHeuristic">SIMULATED / HEURISTIC</span>
@@ -548,7 +548,25 @@
                 <input id="chkDwellCursor" type="checkbox" />
                 <span data-i18n="dwellEnable">Enable free gaze reticle</span>
               </label>
-              <p class="ctrl-note" data-i18n="dwellHint">Pure free-moving reticle with no button snapping and no dwell timer. Nod your head down to click the locked spot. Press Esc to exit.</p>
+              <button id="btnRecenterGaze" class="btn btn-compact" style="width:100%;" type="button" data-i18n="dwellRecenter">Recenter Gaze</button>
+              <p class="ctrl-note" data-i18n="dwellHint">Auto-centers on enable for full top-to-bottom reach. Blink 3 times in a row to click the locked spot. Esc exits.</p>
+            </div>
+
+            <div class="ctrl-group">
+              <h3 class="ctrl-heading" data-i18n="sysWideHeading">System-Wide Control (Android APK)</h3>
+              <div class="meta-grid">
+                <span class="meta-k" data-i18n="state">State</span>
+                <span id="sysOverlayStatusVal" class="meta-v">Android APK required</span>
+              </div>
+              <label class="ctrl-switch">
+                <input id="chkSystemWideMode" type="checkbox" />
+                <span data-i18n="sysWideEnable">Draw &amp; click over all Android apps</span>
+              </label>
+              <div class="btn-grid">
+                <button id="btnSysOverlayPerm" class="btn btn-compact" type="button" data-i18n="sysWideOverlayBtn">Overlay Perm</button>
+                <button id="btnSysAccessibility" class="btn btn-compact" type="button" data-i18n="sysWideAccessBtn">Accessibility</button>
+              </div>
+              <p class="ctrl-note" data-i18n="sysWideHint">Uses native Kotlin AccessibilityService inside the Android APK to float the reticle over every app and send triple-blink taps.</p>
             </div>
 
             <div class="ctrl-group">
@@ -768,7 +786,7 @@
               <h3 class="ctrl-heading" data-i18n="headingAbout">About</h3>
               <div class="meta-grid">
                 <span class="meta-k" data-i18n="versionLabel">Version</span>
-                <span class="meta-v" data-app-version>v1.6.3</span>
+                <span class="meta-v" data-app-version>v1.7.1</span>
               </div>
               <p class="ctrl-note" data-i18n="aboutNote">Static zero-build tactical web app for GitHub Pages, desktops, phones, and tablets.</p>
               <a id="githubRepoLink" class="btn btn-compact" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n="githubLink">
@@ -865,6 +883,6 @@
     <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
   </div>
 
-  <script type="module" src="js/app.js?v=1.6.3"></script>
+  <script type="module" src="js/app.js?v=1.7.1"></script>
 </body>
 </html>

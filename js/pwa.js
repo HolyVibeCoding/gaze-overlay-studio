@@ -231,8 +231,11 @@ export function createPWAController(callbacks = {}) {
         });
       });
 
+      const hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        forceFreshReload();
+        if (hadController || applyingUpdate) {
+          forceFreshReload();
+        }
       });
 
       // Proactively check for new SW + server version whenever the app launches
