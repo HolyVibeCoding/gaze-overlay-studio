@@ -5,8 +5,12 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
+    paths:
+      - 'android-native/**'
+      - 'capacitor.config.json'
+      - 'scripts/configure-android.mjs'
+      - 'scripts/prepare-android.mjs'
+      - '.github/workflows/build-android-apk.yml'
 
 permissions:
   contents: write

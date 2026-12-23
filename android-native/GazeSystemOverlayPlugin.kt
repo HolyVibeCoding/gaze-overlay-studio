@@ -78,4 +78,21 @@ class GazeSystemOverlayPlugin : Plugin() {
         val ok = GazeAccessibilityService.clickAt(x, y)
         call.resolve(JSObject().put("ok", ok))
     }
+
+    @PluginMethod
+    fun clearWebCache(call: PluginCall) {
+        val webView = bridge?.webView
+        if (webView == null) {
+            call.resolve(JSObject().put("cleared", false))
+            return
+        }
+        webView.post {
+            try {
+                webView.clearCache(true)
+                call.resolve(JSObject().put("cleared", true))
+            } catch (_: Exception) {
+                call.resolve(JSObject().put("cleared", false))
+            }
+        }
+    }
 }

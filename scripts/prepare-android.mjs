@@ -17,6 +17,7 @@ fs.mkdirSync(outDir, { recursive: true });
 // Copy only public static client assets (exclude server.js, node_modules, scripts, dist)
 const staticEntries = [
   'index.html',
+  'offline.html',
   'styles.css',
   'manifest.json',
   'version.json',

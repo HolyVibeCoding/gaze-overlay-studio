@@ -144,6 +144,16 @@ export function createPWAController(callbacks = {}) {
       }
     }
 
+    // Clear Android WebView HTTP disk cache inside Capacitor APK builds
+    try {
+      const nativePlugin = window.Capacitor?.Plugins?.GazeSystemOverlay;
+      if (nativePlugin && typeof nativePlugin.clearWebCache === 'function') {
+        await nativePlugin.clearWebCache();
+      }
+    } catch {
+      // ignore on web browsers or older APKs without clearWebCache
+    }
+
     swReg = null;
     waitingWorker = null;
     cacheVersion = '—';

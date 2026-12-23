@@ -9,6 +9,12 @@
     "webContentsDebuggingEnabled": false
   },
   "server": {
-    "androidScheme": "https"
+    "url": "https://holyvibecoding.github.io/gaze-overlay-studio/",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "holyvibecoding.github.io"
+    ],
+    "errorPath": "offline.html"
   }
 }

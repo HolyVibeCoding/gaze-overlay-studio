@@ -93,3 +93,14 @@ export function dispatchSystemClick(nx, ny) {
     // ignore transient native bridge errors
   }
 }
+
+export async function clearNativeWebCache() {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.clearWebCache !== 'function') return false;
+  try {
+    const res = await plugin.clearWebCache();
+    return Boolean(res?.cleared);
+  } catch {
+    return false;
+  }
+}

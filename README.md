@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.7.1`
+# Gaze Overlay Studio `v1.8.0`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.7.1`)
+## Key Features (`v1.8.0`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -67,12 +67,12 @@ npm run build   # Syntax check across server.js and all js/*.js modules
 npm run lint    # Same syntax validation suite
 ```
 
-## Android APK (Automated GitHub Actions Build)
+## Android APK (Live Auto-Updating Shell + GitHub Actions)
 
-Push to `main` (or run **Actions → Build Android APK → Run workflow** manually in GitHub) to automatically build a ready-to-install Capacitor 7 `.apk` (`gaze-overlay-studio-v<version>-debug.apk`):
-- Uses `capacitor.config.json`, `scripts/prepare-android.mjs`, `scripts/configure-android.mjs`, `android-native/`, and `.github/workflows/build-android-apk.yml`.
-- Automatically configures `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`, and `POST_NOTIFICATIONS` permissions, syncs `versionName`/`versionCode` from `package.json`, applies the dark tactical launcher icon, enables Kotlin `2.0.21`, registers `GazeAccessibilityService` & `GazeSystemOverlayPlugin`, and uploads the APK as a downloadable workflow artifact.
-- Pushing a `v*` git tag also attaches the `.apk` directly to the GitHub Release.
+Install the APK **once** — it loads the latest version directly from **GitHub Pages** (`https://holyvibecoding.github.io/gaze-overlay-studio/`) inside Capacitor 7's WebView while keeping all native Kotlin features active:
+- Every web/JS/UI update pushed to `main` appears automatically in the installed APK (and via **Check Updates / Clear Cache & Reload**, which now also clears Android WebView's disk cache via `clearWebCache()`).
+- Includes `offline.html` fallback with **Retry Online** and **Open Built-in Offline Copy** if launched without internet.
+- `.github/workflows/build-android-apk.yml` only rebuilds the `.apk` automatically when **native Android files** change (`android-native/**`, `capacitor.config.json`, `scripts/configure-android.mjs`, `scripts/prepare-android.mjs`, or the workflow file) — or manually via **Actions → Build Android APK → Run workflow**.
 
 ## Android System-Wide Kotlin (`v1.7.0`)
 
@@ -83,6 +83,14 @@ Inside the Android APK, native Kotlin files in `android-native/` enable floating
 - **After installing the APK**: open **Settings → Accessibility → Gaze Overlay Studio** (and grant Overlay permission if prompted on older Android versions), then enable **Draw & click over all Android apps** inside the app's Tracking drawer.
 
 ## Changelog
+
+### `v1.8.0`
+- **Live Auto-Updating Android APK (`capacitor.config.json`, `offline.html`, `android-native/GazeSystemOverlayPlugin.kt`, `js/nativeBridge.js`, `js/pwa.js`, `.github/workflows/build-android-apk.yml`)**:
+  - Pointed Capacitor 7 `server.url` directly to live GitHub Pages (`https://holyvibecoding.github.io/gaze-overlay-studio/`) with `allowNavigation`, `cleartext: false`, and `errorPath: "offline.html"`, so pushing web updates updates the **already-installed APK automatically** with no reinstall required (keeping the native Kotlin `GazeSystemOverlay` plugin fully active!).
+  - Added tactical `offline.html` fallback staged via `scripts/prepare-android.mjs` (**Retry Online** + **Open Built-in Offline Copy**).
+  - Added native `clearWebCache()` (`webView.clearCache(true)`) inside `GazeSystemOverlayPlugin.kt`, exposed via `js/nativeBridge.js`, and invoked by `js/pwa.js` during **Update** / **Clear Cache & Reload** so Android WebView disk cache never blocks updates.
+  - Updated `.github/workflows/build-android-apk.yml` so GitHub Actions **stops rebuilding the APK on every web push** — it rebuilds only when native Android files change or when run manually.
+  - Fixed unwanted first-visit reload on `controllerchange` in `js/pwa.js`.
 
 ### `v1.7.1`
 - **Vertical Gaze Auto-Centering & Triple-Blink Click (`js/dwellCursor.js`, `index.html`, `js/ui.js`, `js/app.js`, `js/i18n.js`)**:
