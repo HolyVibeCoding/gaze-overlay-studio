@@ -1,0 +1,22 @@
+{
+  "name": "gaze-overlay-studio",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Tactical dual-eye gaze analysis, telemetry dock, and instant capture-to-track studio.",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "for f in server.js js/*.js; do node --check \"$f\" || exit 1; done",
+    "lint": "for f in server.js js/*.js; do node --check \"$f\" || exit 1; done",
+    "prepare:android": "node scripts/prepare-android.mjs",
+    "configure:android": "node scripts/configure-android.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "three": "^0.188.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
