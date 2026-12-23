@@ -55,10 +55,34 @@ export function createPWAController(callbacks = {}) {
     }
   };
 
+  const checkServerVersion = async () => {
+    try {
+      const res = await fetch('./version.json', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const serverVer = String(data?.version || '').trim();
+      const runningVer = typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string'
+        ? window.__APP_VERSION__
+        : '';
+      if (serverVer && runningVer && serverVer !== runningVer && swReg) {
+        await swReg.update().catch(() => {});
+        if (swReg.waiting) {
+          waitingWorker = swReg.waiting;
+          onUpdateReady(true);
+        }
+      }
+    } catch {
+      // ignore offline / restricted host fetch errors
+    }
+  };
+
   const registerServiceWorker = async () => {
     if (!('serviceWorker' in navigator)) return;
     try {
-      const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      const reg = await navigator.serviceWorker.register('./sw.js', {
+        scope: './',
+        updateViaCache: 'none',
+      });
       swReg = reg;
 
       if (reg.active) queryVersion(reg.active);
@@ -86,6 +110,10 @@ export function createPWAController(callbacks = {}) {
         reloading = true;
         window.location.reload();
       });
+
+      // Proactively check for new SW + server version whenever the app launches
+      reg.update().catch(() => {});
+      checkServerVersion();
     } catch {
       // SW registration may fail on restricted origins or non-HTTPS non-localhost hosts
     }
@@ -103,8 +131,18 @@ export function createPWAController(callbacks = {}) {
     emitInstall();
   });
 
-  window.addEventListener('online', () => onOnlineChange(true));
+  window.addEventListener('online', () => {
+    onOnlineChange(true);
+    if (swReg) swReg.update().catch(() => {});
+    checkServerVersion();
+  });
   window.addEventListener('offline', () => onOnlineChange(false));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && swReg) {
+      swReg.update().catch(() => {});
+      checkServerVersion();
+    }
+  });
 
   if (window.matchMedia) {
     const mq = window.matchMedia('(display-mode: standalone)');

@@ -1701,4 +1701,162 @@ body.face3d-fullscreen-open {
   color: var(--text-muted, var(--text-secondary)) !important;
 }
 
+/* ===== v1.5.0: Fatigue Pill, AOI Table & Gaze Dwell Cursor ===== */
+.fatigue-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid rgba(239, 68, 68, 0.78);
+  background: rgba(69, 10, 10, 0.92);
+  color: #fca5a5;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.fatigue-pill.is-warn {
+  border-color: rgba(245, 158, 11, 0.75);
+  background: rgba(38, 22, 4, 0.92);
+  color: #fcd34d;
+}
+
+.aoi-stats-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.aoi-empty {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding: 6px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 2px;
+  text-align: center;
+}
+.aoi-stat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: rgba(5, 13, 20, 0.68);
+}
+.aoi-stat-row.is-active {
+  border-color: var(--accent);
+}
+.aoi-stat-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.aoi-color-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 1px;
+}
+.aoi-stat-label {
+  font-weight: 700;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aoi-stat-metrics {
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.aoi-del-btn {
+  padding: 0 4px;
+  line-height: 1.3;
+  font-size: 10px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.aoi-del-btn:hover {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.55);
+}
+.aoi-bar-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(148, 200, 224, 0.14);
+}
+.aoi-bar-fill {
+  height: 100%;
+  transition: width 120ms linear;
+}
+
+.gaze-dwell-ray {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 249;
+  pointer-events: none;
+}
+
+.gaze-dwell-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 48px;
+  height: 48px;
+  margin-left: -24px;
+  margin-top: -24px;
+  z-index: 250;
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(-100px, -100px, 0);
+}
+.gaze-dwell-cursor.is-passive {
+  opacity: 0.92;
+}
+.gaze-dwell-cursor.is-passive .gaze-dwell-ring {
+  opacity: 0.35;
+}
+.gaze-dwell-cursor svg {
+  width: 48px;
+  height: 48px;
+  display: block;
+}
+.gaze-dwell-cursor.is-flash svg {
+  transform: scale(1.22);
+  transition: transform 140ms ease-out;
+}
+.gaze-dwell-label {
+  position: absolute;
+  left: 50%;
+  top: 52px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--accent-border);
+  background: rgba(5, 13, 20, 0.94);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gaze-dwell-hover {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px !important;
+}
+
+
 

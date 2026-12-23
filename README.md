@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.4.3`
+# Gaze Overlay Studio `v1.5.3`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.4.3`)
+## Key Features (`v1.5.3`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -36,7 +36,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 - **PWA, Mobile Safe-Area & Full `UK / RU / EN` Localization**
   - Installable Progressive Web App (`manifest.json`, `sw.js`, `icons/`) with update notification banner, offline indicator, and `safe-area-inset-*` handling for notched phones and tablets.
   - Responsive layouts verified across mobile (`390×844`), tablet portrait (`800×1200`), tablet landscape (`1200×800`), and desktop (`1440×900+`).
-  - Complete **296-key** dictionary parity across **Ukrainian (`UK`)**, **Russian (`RU`)**, and **English (`EN`)** with layout-independent physical keyboard shortcuts.
+  - Complete **330-key** dictionary parity across **Ukrainian (`UK`)**, **Russian (`RU`)**, and **English (`EN`)** with layout-independent physical keyboard shortcuts.
 
 ## Running Locally
 
@@ -67,7 +67,50 @@ npm run build   # Syntax check across server.js and all js/*.js modules
 npm run lint    # Same syntax validation suite
 ```
 
+## Android APK (Automated GitHub Actions Build)
+
+Push to `main` (or run **Actions → Build Android APK → Run workflow** manually in GitHub) to automatically build a ready-to-install Capacitor 7 `.apk` (`gaze-overlay-studio-v<version>-debug.apk`):
+- Uses `capacitor.config.json`, `scripts/prepare-android.mjs`, `scripts/configure-android.mjs`, and `.github/workflows/build-android-apk.yml`.
+- Automatically configures `CAMERA`, `RECORD_AUDIO`, and `MODIFY_AUDIO_SETTINGS` permissions, syncs `versionName`/`versionCode` from `package.json`, applies the dark tactical launcher icon, and uploads the APK as a downloadable workflow artifact.
+- Pushing a `v*` git tag also attaches the `.apk` directly to the GitHub Release.
+
 ## Changelog
+
+### `v1.5.3`
+- **PWA Home-Screen Icon Fallbacks & Faster Update Detection**:
+  - Added explicit PNG `<link rel="icon">` (`192x192`, `512x512`), `shortcut icon`, and `sizes="180x180"` `apple-touch-icon` references with relative `./` paths in `index.html`.
+  - Updated `js/pwa.js` to register the Service Worker with `updateViaCache: 'none'`, automatically check for updates on launch, `online`, and `visibilitychange`, and verify `./version.json` with `cache: 'no-store'`.
+  - Updated `server.js` to read `package.json` dynamically per request via `getAppVersion()` so `/version.json`, `/sw.js`, and `/` never serve a stale startup version.
+
+### `v1.5.2`
+- **Always-On Precision Reticle & Full-Reach Gaze Line**:
+  - Extended the gaze vector line in `js/overlay.js` straight to the reticle edge (`endGap: 2px`, `startGap: 4px`) instead of stopping `15px` short.
+  - Added a full-viewport SVG gaze beam (`#gazeDwellRay`) in `js/dwellCursor.js` connecting the eye origin straight to the crosshair reticle across the entire app.
+  - Split **passive reticle + full line** (always visible during tracking with zero unwanted clicks) from **button-gated auto-click** (activates live front-camera clicking only when pressing **Gaze / Очі**, exits cleanly on `Esc`).
+
+### `v1.5.1`
+- **Live Front-Camera Gaze Dwell Cursor Fix**:
+  - Decoupled `GazeDwellCursor` (`js/dwellCursor.js`) from the loaded video clip so it tracks **your real-time eyes** using an independent front-camera stream (`facingMode: 'user'`, mirrored X) and its own `AutoGazeTracker` + `requestAnimationFrame` loop.
+  - Now works across **every screen of the app** (Start Screen, empty state, playback, drawers, modals), even when paused or when no video is loaded.
+  - Reuses the app's live front-camera preview if already active (avoiding single-camera lock on Android) and cleanly stops camera tracks when disabled or pressing `Esc`.
+  - Added `toastDwellCamErr` and updated `EN / UK / RU` hints (330 keys total).
+
+### `v1.5.0`
+- **Major Feature Release — Gaze Analytics & Hands-Free Control**:
+  - **Scanpath / Trail (`js/analytics.js`, `js/overlay.js`)**: smooth fading gaze trail (`2.6s` rolling window) with automatic numbered fixation nodes (`1 → 2 → 3`), dashed saccade links, and quick **Trail** toggle.
+  - **AOI Zones & Attention (`AoiManager`)**: draw rectangular Areas of Interest directly on the video via the **AOI** toolbar tool; live dwell `%`, glance count (`hits`), and seconds inside each zone (rendered on canvas & in the Tracking drawer), persisted in `localStorage`, and included in JSON export/import.
+  - **Blink Rate & PERCLOS Fatigue Monitor (`FatigueMonitor`)**: live `blinks/min`, rolling 30s `PERCLOS %`, average fixation duration (`ms`), and `TIRED` / `DROWSY` alert pill when eyes stay closed too long.
+  - **CSV Telemetry Export (`TelemetryCsvLogger`)**: records per-frame telemetry (`time_sec`, gaze `x/y/dx/dy`, `yaw/pitch/roll`, `ear`, `blink`, `fixation_state`, `aoi_label`, `blinks_per_min`, `perclos_pct`) and exports Excel-friendly UTF-8 BOM `.csv` files.
+  - **Gaze Dwell Cursor (`js/dwellCursor.js`)**: hands-free reticle cursor mapped from smoothed gaze + head pose with magnetic button snapping, circular SVG dwell ring (`0.6s – 2.0s`), blink reset, click cooldown, and instant `Esc` exit.
+  - **Service Worker**: caches `js/analytics.js` and `js/dwellCursor.js` for full offline PWA support.
+
+### `v1.4.4`
+- **Automated Android APK Build Pipeline (Capacitor 7 + GitHub Actions)**:
+  - Added `capacitor.config.json` (`io.github.holyvibecoding.gazestudio`, HTTPS WebView scheme, `#050d14` background).
+  - Added `scripts/prepare-android.mjs` to stage the clean static web app into `www/` with version stamping.
+  - Added `scripts/configure-android.mjs` to inject camera/microphone permissions, sync Gradle `versionName`/`versionCode` from `package.json`, and apply launcher icons across mipmap densities.
+  - Added `.github/workflows/build-android-apk.yml` (Node 20, Java 21, Capacitor 7) to build and upload `gaze-overlay-studio-v<version>-debug.apk` on push, tag, or manual dispatch.
+  - Added `.gitignore` and `prepare:android` / `configure:android` npm scripts.
 
 ### `v1.4.3`
 - **Cross-Platform Installable App (PWA)**:

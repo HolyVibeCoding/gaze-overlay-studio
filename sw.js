@@ -1,5 +1,5 @@
 // Gaze Overlay Studio Service Worker (PWA + controlled cache updates)
-const SW_VERSION = '1.4.3';
+const SW_VERSION = '1.5.3';
 const CACHE_VERSION = `gaze-studio-v${SW_VERSION}`;
 const RUNTIME_CACHE = `gaze-studio-runtime-v${SW_VERSION}`;
 
@@ -14,11 +14,13 @@ const APP_SHELL_URLS = [
   './icons/pwa-192x192.png',
   './icons/pwa-512x512.png',
   './icons/pwa-maskable-512x512.png',
+  './js/analytics.js',
   './js/app.js',
   './js/annotations.js',
   './js/config.js',
   './js/debugConsole.js',
   './js/demo.js',
+  './js/dwellCursor.js',
   './js/exporter.js',
   './js/i18n.js',
   './js/keyframes.js',

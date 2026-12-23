@@ -167,6 +167,13 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
     pendingLinePointId = null,
     showHeatmap = false,
     heatmap = null,
+    showScanpath = false,
+    scanpathTrail = null,
+    scanpathFixations = null,
+    scanpathMaxAgeMs = 2600,
+    showAoi = false,
+    aoiZones = null,
+    aoiDraft = null,
   } = opts;
 
   const accent = accentHex || DEFAULT_ACCENT;
@@ -188,6 +195,16 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
   // Layer: Gaze Heatmap (composited underneath crisp tactical reticles & vectors)
   if (showHeatmap && heatmap) {
     heatmap.draw(ctx, width, height, 0.62);
+  }
+
+  // Layer: Area of Interest (AOI) zones & active drag draft
+  if (showAoi && ((aoiZones && aoiZones.length > 0) || aoiDraft)) {
+    drawAoiLayer(ctx, width, height, aoiZones || [], aoiDraft, unit, lwScale);
+  }
+
+  // Layer: Scanpath fading trail & numbered fixation circles
+  if (showScanpath && ((scanpathTrail && scanpathTrail.length > 1) || (scanpathFixations && scanpathFixations.length > 0))) {
+    drawScanpathLayer(ctx, width, height, scanpathTrail || [], scanpathFixations || [], scanpathMaxAgeMs, unit, lwScale, colVec);
   }
 
   // Tactical viewport corner brackets
@@ -285,12 +302,12 @@ export function drawGazeOverlay(ctx, width, height, state, opts) {
 
     if (dist > 1.5) {
       const angle = Math.atan2(dy, dx);
-      const startGap = (leftPx && rightPx ? 10 : 22) * unit;
-      const endGap = 15 * unit;
-      const sx = eyePx.x + Math.cos(angle) * Math.min(startGap, dist * 0.25);
-      const sy = eyePx.y + Math.sin(angle) * Math.min(startGap, dist * 0.25);
-      const ex = targetPx.x - Math.cos(angle) * Math.min(endGap, dist * 0.25);
-      const ey = targetPx.y - Math.sin(angle) * Math.min(endGap, dist * 0.25);
+      const startGap = (leftPx && rightPx ? 4 : 10) * unit;
+      const endGap = 2 * unit;
+      const sx = eyePx.x + Math.cos(angle) * Math.min(startGap, dist * 0.12);
+      const sy = eyePx.y + Math.sin(angle) * Math.min(startGap, dist * 0.12);
+      const ex = targetPx.x - Math.cos(angle) * Math.min(endGap, dist * 0.12);
+      const ey = targetPx.y - Math.sin(angle) * Math.min(endGap, dist * 0.12);
 
       ctx.save();
       ctx.lineCap = 'round';
@@ -745,4 +762,154 @@ function drawFaceAnnotations(ctx, w, h, annotations, pendingId, unit, lwScale, p
   }
   ctx.restore();
 }
+
+function drawAoiLayer(ctx, w, h, zones, draft, unit, lwScale) {
+  ctx.save();
+  const fontSize = Math.max(10, Math.round(10.5 * unit));
+  ctx.font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+  ctx.textBaseline = 'middle';
+
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i];
+    const rx = z.x * w;
+    const ry = z.y * h;
+    const rw = z.w * w;
+    const rh = z.h * h;
+    const col = z.color || DEFAULT_ACCENT;
+    const active = Boolean(z.active);
+
+    ctx.fillStyle = hexToRgba(col, active ? 0.18 : 0.08);
+    ctx.fillRect(rx, ry, rw, rh);
+
+    ctx.strokeStyle = 'rgba(5, 13, 20, 0.65)';
+    ctx.lineWidth = Math.max(2.0, (active ? 3.2 : 2.2) * unit * lwScale);
+    ctx.strokeRect(rx, ry, rw, rh);
+
+    ctx.strokeStyle = hexToRgba(col, active ? 0.98 : 0.72);
+    ctx.lineWidth = Math.max(1.1, (active ? 2.0 : 1.3) * unit * lwScale);
+    ctx.strokeRect(rx, ry, rw, rh);
+
+    // Corner ticks
+    const tick = Math.min(10 * unit, Math.min(rw, rh) * 0.25);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.5, 2.0 * unit);
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + tick); ctx.lineTo(rx, ry); ctx.lineTo(rx + tick, ry);
+    ctx.moveTo(rx + rw - tick, ry); ctx.lineTo(rx + rw, ry); ctx.lineTo(rx + rw, ry + tick);
+    ctx.moveTo(rx, ry + rh - tick); ctx.lineTo(rx, ry + rh); ctx.lineTo(rx + tick, ry + rh);
+    ctx.moveTo(rx + rw - tick, ry + rh); ctx.lineTo(rx + rw, ry + rh); ctx.lineTo(rx + rw, ry + rh - tick);
+    ctx.stroke();
+
+    const pct = Number.isFinite(z.pct) ? Math.round(z.pct) : 0;
+    const hits = Number.isFinite(z.hits) ? z.hits : 0;
+    const tag = `${z.label} · ${pct}% · ${hits}×`;
+    const padX = 5 * unit;
+    const boxH = fontSize + 5 * unit;
+    const tw = ctx.measureText(tag).width + padX * 2;
+    const bx = Math.min(Math.max(4, rx), Math.max(4, w - tw - 4));
+    const by = ry - boxH - 2 >= 4 ? ry - boxH - 2 : ry + 2;
+
+    ctx.fillStyle = active ? hexToRgba(col, 0.92) : 'rgba(5, 13, 20, 0.88)';
+    ctx.fillRect(bx, by, tw, boxH);
+    ctx.strokeStyle = hexToRgba(col, 0.8);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, tw, boxH);
+    ctx.fillStyle = active ? '#050d14' : COLOR_CORE;
+    ctx.fillText(tag, bx + padX, by + boxH * 0.5 + 0.5);
+  }
+
+  if (draft && draft.w > 0.005 && draft.h > 0.005) {
+    const rx = draft.x * w;
+    const ry = draft.y * h;
+    const rw = draft.w * w;
+    const rh = draft.h * h;
+    ctx.save();
+    ctx.setLineDash([5 * unit, 4 * unit]);
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = DEFAULT_ACCENT;
+    ctx.lineWidth = Math.max(1.4, 1.8 * unit);
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawScanpathLayer(ctx, w, h, trail, fixations, maxAgeMs, unit, lwScale, accent) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const nowMs = trail.length > 0 ? trail[trail.length - 1].t : performance.now();
+  const ageSpan = Math.max(400, maxAgeMs || 2600);
+
+  // Smooth fading trail segments
+  if (trail.length > 1) {
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1];
+      const b = trail[i];
+      if (a.isBlink && b.isBlink) continue;
+      const age = Math.max(0, nowMs - b.t);
+      const life = Math.max(0, 1 - age / ageSpan);
+      if (life <= 0.03) continue;
+
+      ctx.strokeStyle = `rgba(5, 13, 20, ${(0.45 * life).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2.0, (2.2 + 2.4 * life) * unit * lwScale);
+      ctx.beginPath();
+      ctx.moveTo(a.x * w, a.y * h);
+      ctx.lineTo(b.x * w, b.y * h);
+      ctx.stroke();
+
+      ctx.strokeStyle = hexToRgba(accent, Math.min(0.92, 0.18 + life * 0.74));
+      ctx.lineWidth = Math.max(1.0, (1.1 + 1.5 * life) * unit * lwScale);
+      ctx.beginPath();
+      ctx.moveTo(a.x * w, a.y * h);
+      ctx.lineTo(b.x * w, b.y * h);
+      ctx.stroke();
+    }
+  }
+
+  // Numbered fixation circles (1 -> 2 -> 3) connected by thin dashed scanpath links
+  if (fixations.length > 1) {
+    ctx.save();
+    ctx.setLineDash([3.5 * unit, 3.5 * unit]);
+    ctx.strokeStyle = hexToRgba('#f59e0b', 0.52);
+    ctx.lineWidth = Math.max(1.0, 1.2 * unit);
+    ctx.beginPath();
+    ctx.moveTo(fixations[0].x * w, fixations[0].y * h);
+    for (let i = 1; i < fixations.length; i++) {
+      ctx.lineTo(fixations[i].x * w, fixations[i].y * h);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const numFont = Math.max(9, Math.round(9.5 * unit));
+  ctx.font = `700 ${numFont}px "JetBrains Mono", ui-monospace, monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (let i = 0; i < fixations.length; i++) {
+    const f = fixations[i];
+    const fx = f.x * w;
+    const fy = f.y * h;
+    const r = Math.min(20 * unit, (8 + Math.min(1.5, f.durMs / 700) * 6) * unit);
+    const isLatest = i === fixations.length - 1;
+
+    ctx.fillStyle = isLatest ? hexToRgba('#f59e0b', 0.30) : hexToRgba(accent, 0.20);
+    ctx.strokeStyle = isLatest ? '#f59e0b' : hexToRgba(accent, 0.85);
+    ctx.lineWidth = Math.max(1.2, 1.5 * unit);
+    ctx.beginPath();
+    ctx.arc(fx, fy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = COLOR_CORE;
+    ctx.fillText(String(f.num), fx, fy + 0.5);
+  }
+
+  ctx.restore();
+}
+
 

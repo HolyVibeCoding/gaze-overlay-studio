@@ -13,9 +13,12 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>Gaze Overlay Studio</title>
-  <link rel="manifest" href="manifest.json" />
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/pwa-192x192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/pwa-512x512.png" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="shortcut icon" href="./icons/pwa-192x192.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -41,7 +44,7 @@
 
         <div class="start-title-row">
           <h1 class="start-title" data-i18n="brandTitle">Gaze Overlay Studio</h1>
-          <span class="version-badge" data-app-version>v1.4.3</span>
+          <span class="version-badge" data-app-version>v1.5.3</span>
         </div>
 
         <p class="start-tagline" data-i18n="heroTagline">
@@ -82,7 +85,7 @@
             <rect x="10.6" y="10.6" width="2.8" height="2.8" fill="currentColor" />
           </svg>
           <span class="brand-title" data-i18n="brandTitle">Gaze Overlay Studio</span>
-          <span class="version-badge version-badge-sm" data-app-version>v1.4.3</span>
+          <span class="version-badge version-badge-sm" data-app-version>v1.5.3</span>
         </button>
         <a class="badge-repo" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n-title="githubTitle" title="Open HolyVibeCoding/gaze-overlay-studio on GitHub">HolyVibeCoding</a>
         <span class="badge-heuristic" data-i18n="badgeHeuristic">SIMULATED / HEURISTIC</span>
@@ -224,10 +227,13 @@
               <button id="btnTapTarget" class="seg-btn" type="button" data-i18n="target">Target</button>
               <button id="btnTapPoint" class="seg-btn" type="button" data-i18n="annotPoint">Point</button>
               <button id="btnTapLine" class="seg-btn" type="button" data-i18n="annotLine">Line</button>
+              <button id="btnTapAoi" class="seg-btn" type="button" data-i18n="aoiToolShort" data-i18n-title="aoiToolTitle" title="Drag on video to draw an AOI zone">AOI</button>
             </div>
             <button id="btnAnnotUndo" class="btn btn-mini btn-annot-act" type="button" title="Undo last annotation" aria-label="Undo annotation" hidden>↩</button>
             <button id="btnAnnotClear" class="btn btn-mini btn-annot-act" type="button" title="Clear all annotations" aria-label="Clear annotations" hidden>✕</button>
             <button id="btnHeatmapQuick" class="btn btn-mini btn-heatmap-toggle" type="button" aria-pressed="false" data-i18n-title="showHeatmap" title="Gaze Heatmap" data-i18n="heatmapShort">Heat</button>
+            <button id="btnScanpathQuick" class="btn btn-mini btn-heatmap-toggle" type="button" aria-pressed="true" data-i18n-title="showScanpath" title="Scanpath Trail" data-i18n="scanpathShort">Trail</button>
+            <button id="btnDwellQuick" class="btn btn-mini btn-heatmap-toggle" type="button" aria-pressed="false" data-i18n-title="dwellCursorTitle" title="Gaze Dwell Cursor (Hands-Free)" data-i18n="dwellShort">Gaze</button>
 
             <select id="speedSelect" class="select-compact" aria-label="Playback speed" data-i18n-title="speedTitle" title="Playback speed">
               <option value="0.25">0.25×</option>
@@ -272,6 +278,10 @@
                 <span id="valConfTag" class="mono-dim">C —</span>
                 <span id="valStabTag" class="mono-dim">S —</span>
                 <span id="valLatTag" class="mono-dim">— ms</span>
+                <span id="valBpmTag" class="mono-dim" data-i18n-title="blinkRateTitle" title="Blinks per minute">0/m</span>
+                <span id="valPerclosTag" class="mono-dim" data-i18n-title="perclosTitle" title="Eye closure ratio (PERCLOS)">P 0%</span>
+                <span id="valFixTag" class="mono-dim" data-i18n-title="avgFixTitle" title="Average fixation duration">F —</span>
+                <span id="valFatigueTag" class="fatigue-pill" data-i18n="fatigueAlert" hidden>DROWSY</span>
                 <span id="chartScaleTag" class="mono-dim">±25%</span>
               </div>
             </div>
@@ -479,6 +489,17 @@
                 </label>
                 <button id="btnClearHeatmap" class="btn btn-mini" type="button" data-i18n="clearHeatmap">Clear</button>
               </div>
+              <div class="ctrl-switch-row">
+                <label class="ctrl-switch">
+                  <input id="chkShowScanpath" type="checkbox" checked />
+                  <span data-i18n="showScanpath">Scanpath / Trail</span>
+                </label>
+                <button id="btnClearScanpath" class="btn btn-mini" type="button" data-i18n="clearHeatmap">Clear</button>
+              </div>
+              <label class="ctrl-switch">
+                <input id="chkShowAoi" type="checkbox" checked />
+                <span data-i18n="showAoi">AOI Zones</span>
+              </label>
               <label class="ctrl-row">
                 <span><span data-i18n="lineThickness">Line Thickness</span> <strong id="lineThicknessReadout" class="mono-inline">1.8</strong></span>
                 <input id="lineThicknessRange" type="range" min="0.8" max="4" step="0.2" value="1.8" />
@@ -499,6 +520,29 @@
                 <span data-i18n="reticleScale">Reticle Scale</span>
                 <input id="reticleScaleRange" type="range" min="0.7" max="1.6" step="0.05" value="1" />
               </label>
+            </div>
+
+            <div class="ctrl-group">
+              <h3 class="ctrl-heading" data-i18n="headingAoi">AOI Zones &amp; Attention</h3>
+              <p class="ctrl-note" data-i18n="aoiHint">Pick AOI on the toolbar and drag rectangles on the video to measure gaze share.</p>
+              <div id="aoiStatsList" class="aoi-stats-list"></div>
+              <div class="btn-grid">
+                <button id="btnResetAoiStats" class="btn btn-compact" type="button" data-i18n="aoiResetStats">Reset Stats</button>
+                <button id="btnClearAoi" class="btn btn-compact btn-danger" type="button" data-i18n="aoiClearAll">Clear AOI</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <h3 class="ctrl-heading" data-i18n="headingDwell">Gaze Dwell Cursor</h3>
+              <label class="ctrl-switch">
+                <input id="chkDwellCursor" type="checkbox" />
+                <span data-i18n="dwellEnable">Enable hands-free cursor</span>
+              </label>
+              <label class="ctrl-row">
+                <span><span data-i18n="dwellTime">Dwell Time</span> <strong id="dwellMsReadout" class="mono-inline">1.0s</strong></span>
+                <input id="dwellMsRange" type="range" min="600" max="2000" step="100" value="1000" />
+              </label>
+              <p class="ctrl-note" data-i18n="dwellHint">Hold gaze on a button to click it automatically. Press Esc anytime to disable.</p>
             </div>
 
             <div class="ctrl-group">
@@ -652,6 +696,14 @@
                 <button id="btnExportPng" class="btn btn-compact" type="button" data-i18n="exportPng">PNG Snapshot</button>
                 <button id="btnExportObj" class="btn btn-compact" type="button" data-i18n="exportObj">3D Mesh (.obj)</button>
               </div>
+              <div class="btn-grid" style="margin-top:4px;">
+                <button id="btnExportCsv" class="btn btn-compact btn-primary" type="button" data-i18n="exportCsv">Export CSV</button>
+                <button id="btnClearCsv" class="btn btn-compact" type="button" data-i18n="csvReset">Reset Log</button>
+              </div>
+              <div class="meta-grid" style="margin-top:4px;">
+                <span class="meta-k" data-i18n="csvRowsLabel">Telemetry Rows</span>
+                <span id="csvSampleCount" class="meta-v">0</span>
+              </div>
               <div class="meta-grid" style="margin-top:4px;">
                 <span class="meta-k" data-i18n="codec">Format</span><span id="metaRec" class="meta-v">—</span>
                 <span class="meta-k" data-i18n="codecSupport">Codecs</span><span id="metaCodecs" class="meta-v">—</span>
@@ -710,7 +762,7 @@
               <h3 class="ctrl-heading" data-i18n="headingAbout">About</h3>
               <div class="meta-grid">
                 <span class="meta-k" data-i18n="versionLabel">Version</span>
-                <span class="meta-v" data-app-version>v1.4.3</span>
+                <span class="meta-v" data-app-version>v1.5.3</span>
               </div>
               <p class="ctrl-note" data-i18n="aboutNote">Static zero-build tactical web app for GitHub Pages, desktops, phones, and tablets.</p>
               <a id="githubRepoLink" class="btn btn-compact" href="https://github.com/HolyVibeCoding/gaze-overlay-studio" target="_blank" rel="noopener noreferrer" data-i18n="githubLink">

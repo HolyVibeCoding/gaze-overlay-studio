@@ -6,8 +6,15 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-const APP_VERSION = String(pkg.version || '1.0.0');
+const pkgPath = path.join(__dirname, 'package.json');
+function getAppVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return String(pkg.version || '1.0.0');
+  } catch {
+    return '1.0.0';
+  }
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -36,7 +43,7 @@ app.use((req, res, next) => {
 // Single-source-of-truth version endpoint
 app.get('/version.json', (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.json({ version: APP_VERSION });
+  res.json({ version: getAppVersion() });
 });
 
 // Serve only the public static assets of Gaze Overlay Studio
@@ -68,10 +75,11 @@ app.get('/manifest.json', (req, res) => {
 });
 
 app.get('/sw.js', (req, res) => {
+  const appVersion = getAppVersion();
   const raw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
   const versioned = raw
-    .replaceAll('__APP_VERSION__', APP_VERSION)
-    .replace(/(const\s+SW_VERSION\s*=\s*')[^']*(';)/, `$1${APP_VERSION}$2`);
+    .replaceAll('__APP_VERSION__', appVersion)
+    .replace(/(const\s+SW_VERSION\s*=\s*')[^']*(';)/, `$1${appVersion}$2`);
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Service-Worker-Allowed', '/');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -84,15 +92,16 @@ app.get('/styles.css', (req, res) => {
 });
 
 app.get(['/', '/index.html'], (req, res) => {
+  const appVersion = getAppVersion();
   const raw = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  const v = encodeURIComponent(APP_VERSION);
+  const v = encodeURIComponent(appVersion);
   const html = raw
-    .replaceAll('__APP_VERSION__', APP_VERSION)
-    .replace(/(data-app-version>)v[^<]*(<\/span>)/g, `$1v${APP_VERSION}$2`)
+    .replaceAll('__APP_VERSION__', appVersion)
+    .replace(/(data-app-version>)v[^<]*(<\/span>)/g, `$1v${appVersion}$2`)
     .replace(/(href="styles\.css)(?:\?v=[^"]*)?(")/, `$1?v=${v}$2`)
     .replace(
       /(<script type="module" src="js\/app\.js)(?:\?v=[^"]*)?("><\/script>)/,
-      `<script>window.__APP_VERSION__=${JSON.stringify(APP_VERSION)};</script>\n  $1?v=${v}$2`
+      `<script>window.__APP_VERSION__=${JSON.stringify(appVersion)};</script>\n  $1?v=${v}$2`
     );
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
@@ -103,5 +112,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`Gaze Overlay Studio v${APP_VERSION} listening on http://${HOST}:${PORT}`);
+  console.log(`Gaze Overlay Studio v${getAppVersion()} listening on http://${HOST}:${PORT}`);
 });

@@ -18,6 +18,8 @@ import { CanvasRecorder, triggerDownload } from './exporter.js';
 import { DemoScenePlayer, seedDemoKeyframes, DEMO_WIDTH, DEMO_HEIGHT } from './demo.js';
 import { createTranslator } from './i18n.js';
 import { createPWAController } from './pwa.js';
+import { ScanpathTracker, AoiManager, FatigueMonitor, TelemetryCsvLogger } from './analytics.js';
+import { GazeDwellCursor } from './dwellCursor.js';
 import { loadSettings, saveSettings, clearSettings } from './storage.js';
 import {
   serializeAnnotations,
@@ -106,7 +108,28 @@ const chart = new MovementChartRenderer(
 const face3d = new Face3DRenderer(el.face3dCanvas, el.face3dReadout);
 const eye3d = new Eye3DRenderer(el.eye3dCanvas, el.eye3dReadout);
 const heatmap = new GazeHeatmap(96, 54);
+const scanpath = new ScanpathTracker({ maxAgeMs: 2600 });
+const aoiManager = new AoiManager();
+const fatigueMonitor = new FatigueMonitor();
+const csvLogger = new TelemetryCsvLogger();
+const dwellCursor = new GazeDwellCursor({
+  getExternalVideo: () =>
+    state.isCameraRecording && state.cameraFacing === 'user' && el.cameraPreview?.readyState >= 2
+      ? el.cameraPreview
+      : null,
+  onStateChange: (enabled) => {
+    if (el.chkDwellCursor) el.chkDwellCursor.checked = enabled;
+    if (el.btnDwellQuick) {
+      el.btnDwellQuick.classList.toggle('active', enabled);
+      el.btnDwellQuick.setAttribute('aria-pressed', String(enabled));
+    }
+  },
+  onError: (msg) => {
+    showToast(t('toastDwellCamErr', { err: msg || 'permission denied' }), 4200);
+  },
+});
 const debugConsole = new DebugConsole(el.debugConsoleList);
+let lastAoiDomSyncMs = 0;
 
 const state = {
   hasMedia: false,
@@ -188,7 +211,48 @@ const updatePwaStatusUI = () => updatePwaStatusHelper(el, state, t);
 const updateStatusPill = (kind, text, engineText) => updateStatusPillUI(el, tracker, kind, text, engineText);
 const updateDiagnosticsUI = () => updateDiagnosticsHelper({ el, state, tracker, recorder, t });
 const updateKeyframeUI = () => updateKeyframeUIHelper(el, keyframes, getDuration());
-const setStartScreenVisible = (visible) => { el.startScreen.hidden = !visible; };
+const setStartScreenVisible = (visible) => {
+  el.startScreen.hidden = !visible;
+  if (visible && !dwellCursor.isEnabled()) dwellCursor.hidePassive();
+};
+const syncPassiveDwellCursor = (tracking) => {
+  if (dwellCursor.isEnabled()) return;
+  const showPassive = Boolean(
+    el.startScreen.hidden &&
+    el.chkShowReticles?.checked &&
+    el.chkShowVector?.checked &&
+    tracking?.target &&
+    el.overlayCanvas.width > 0 &&
+    el.overlayCanvas.height > 0
+  );
+  if (!showPassive) {
+    dwellCursor.hidePassive();
+    return;
+  }
+  const rect = el.overlayCanvas.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) {
+    dwellCursor.hidePassive();
+    return;
+  }
+  const ca = el.overlayCanvas.width / el.overlayCanvas.height;
+  const ra = rect.width / Math.max(1, rect.height);
+  let dw = rect.width;
+  let dh = rect.height;
+  let ox = 0;
+  let oy = 0;
+  if (ca > ra) {
+    dh = rect.width / ca;
+    oy = (rect.height - dh) * 0.5;
+  } else {
+    dw = rect.height * ca;
+    ox = (rect.width - dw) * 0.5;
+  }
+  const tScreen = { x: rect.left + ox + tracking.target.x * dw, y: rect.top + oy + tracking.target.y * dh };
+  const eScreen = tracking.eye
+    ? { x: rect.left + ox + tracking.eye.x * dw, y: rect.top + oy + tracking.eye.y * dh }
+    : null;
+  dwellCursor.updatePassive(eScreen, tScreen, true);
+};
 const setActiveTab = (tab, persist = true) => setActiveTabUI(state, tab, persist);
 const setDrawerOpen = (open, tab = null) => setDrawerOpenUI(el, state, open, tab);
 const setModels3dOpen = (open, persist = true) => setModels3dOpenUI(el, state, open, persist);
@@ -362,6 +426,13 @@ function applySettingsToUI(settings) {
   el.chkShowLandmarks.checked = Boolean(settings.showLandmarks);
   el.chkShowFaceMesh.checked = Boolean(settings.showFaceMesh);
   setShowHeatmap(Boolean(settings.showHeatmap), false);
+  setShowScanpath(settings.showScanpath !== false, false);
+  if (el.chkShowAoi) el.chkShowAoi.checked = settings.showAoi !== false;
+  const dwellMs = Number.isFinite(Number(settings.dwellMs)) ? Number(settings.dwellMs) : DEFAULT_SETTINGS.dwellMs;
+  dwellCursor.setDwellMs(dwellMs);
+  if (el.dwellMsRange) el.dwellMsRange.value = String(dwellMs);
+  if (el.dwellMsReadout) el.dwellMsReadout.textContent = `${(dwellMs / 1000).toFixed(1)}s`;
+  renderAoiStatsUI();
 
   const lineThickness = Number.isFinite(Number(settings.lineThickness)) ? Number(settings.lineThickness) : DEFAULT_SETTINGS.lineThickness;
   const pointSize = Number.isFinite(Number(settings.pointSize)) ? Number(settings.pointSize) : DEFAULT_SETTINGS.pointSize;
@@ -411,7 +482,67 @@ function applyTranslations() {
   updateAudioMeta();
   updateModeUI();
   updateDiagnosticsUI();
+  renderAoiStatsUI();
   state.forceRender = true;
+}
+
+function setShowScanpath(enabled, persist = true) {
+  const on = Boolean(enabled);
+  if (el.chkShowScanpath) el.chkShowScanpath.checked = on;
+  if (el.btnScanpathQuick) {
+    el.btnScanpathQuick.classList.toggle('active', on);
+    el.btnScanpathQuick.setAttribute('aria-pressed', String(on));
+  }
+  if (persist) saveSettings({ showScanpath: on });
+  state.forceRender = true;
+}
+
+function renderAoiStatsUI() {
+  if (!el.aoiStatsList) return;
+  const stats = aoiManager.getStats();
+  if (stats.length === 0) {
+    el.aoiStatsList.innerHTML = `<div class="aoi-empty">${t('aoiEmpty')}</div>`;
+    return;
+  }
+  el.aoiStatsList.innerHTML = '';
+  for (const s of stats) {
+    const row = document.createElement('div');
+    row.className = `aoi-stat-row${s.active ? ' is-active' : ''}`;
+
+    const top = document.createElement('div');
+    top.className = 'aoi-stat-top';
+    const dot = document.createElement('span');
+    dot.className = 'aoi-color-dot';
+    dot.style.background = s.color;
+    const lbl = document.createElement('span');
+    lbl.className = 'aoi-stat-label';
+    lbl.textContent = s.label;
+    const metrics = document.createElement('span');
+    metrics.className = 'aoi-stat-metrics';
+    metrics.textContent = `${Math.round(s.pct)}% · ${s.hits}× · ${s.dwellSec.toFixed(1)}s`;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'aoi-del-btn';
+    del.textContent = '✕';
+    del.setAttribute('aria-label', `Delete ${s.label}`);
+    del.addEventListener('click', () => {
+      aoiManager.deleteZone(s.id);
+      renderAoiStatsUI();
+      state.forceRender = true;
+    });
+    top.append(dot, lbl, metrics, del);
+
+    const track = document.createElement('div');
+    track.className = 'aoi-bar-track';
+    const fill = document.createElement('div');
+    fill.className = 'aoi-bar-fill';
+    fill.style.width = `${Math.min(100, s.pct).toFixed(1)}%`;
+    fill.style.background = s.color;
+    track.appendChild(fill);
+
+    row.append(top, track);
+    el.aoiStatsList.appendChild(row);
+  }
 }
 
 function setLanguage(lang) {
@@ -678,7 +809,12 @@ function updateModeUI() {
 
   el.hudTrackingPill.textContent =
     m === 'auto' ? t('modeAuto') : m === 'keyframes' ? t('modeKeyframes') : t('modeManual');
-  const targetWord = state.tapTarget === 'eye' ? t('eye') : t('target');
+  const targetWord =
+    state.tapTarget === 'aoi' ? t('aoiToolShort')
+      : state.tapTarget === 'point' ? t('annotPoint')
+      : state.tapTarget === 'line' ? t('annotLine')
+      : state.tapTarget === 'eye' ? t('eye')
+      : t('target');
   el.hudTapPill.textContent =
     m === 'auto'
       ? `${t('tapReSeed')}: ${targetWord}`
@@ -700,13 +836,15 @@ function setEyeView(mode, persist = true) {
 }
 
 function setTapTarget(target) {
-  const valid = new Set(['eye', 'target', 'point', 'line']);
+  const valid = new Set(['eye', 'target', 'point', 'line', 'aoi']);
   state.tapTarget = valid.has(target) ? target : 'eye';
   if (state.tapTarget !== 'line') state.pendingLinePointId = null;
+  if (state.tapTarget !== 'aoi') aoiManager.cancelDraft();
   el.btnTapEye.classList.toggle('active', state.tapTarget === 'eye');
   el.btnTapTarget.classList.toggle('active', state.tapTarget === 'target');
   if (el.btnTapPoint) el.btnTapPoint.classList.toggle('active', state.tapTarget === 'point');
   if (el.btnTapLine) el.btnTapLine.classList.toggle('active', state.tapTarget === 'line');
+  if (el.btnTapAoi) el.btnTapAoi.classList.toggle('active', state.tapTarget === 'aoi');
   updateModeUI();
   state.forceRender = true;
 }
@@ -745,6 +883,13 @@ function handleCanvasTap(e, isDrag = false) {
   if (!pt) return;
   const nowTs = performance.now();
   const curTime = getCurrentTime();
+
+  if (state.tapTarget === 'aoi') {
+    if (!isDrag) aoiManager.startDraft(pt);
+    else aoiManager.updateDraft(pt);
+    state.forceRender = true;
+    return;
+  }
 
   if (state.tapTarget === 'point' || state.tapTarget === 'line') {
     handleAnnot2DTap({ state, pt, isDrag, t, showToast, updateAnnotButtons });
@@ -1214,6 +1359,81 @@ function bindEvents() {
     });
   }
 
+  // Scanpath / Trail, AOI, Gaze Dwell Cursor, CSV export
+  if (el.chkShowScanpath) el.chkShowScanpath.addEventListener('change', () => setShowScanpath(el.chkShowScanpath.checked, true));
+  if (el.btnScanpathQuick) el.btnScanpathQuick.addEventListener('click', () => setShowScanpath(!Boolean(el.chkShowScanpath?.checked), true));
+  if (el.btnClearScanpath) {
+    el.btnClearScanpath.addEventListener('click', () => {
+      scanpath.reset();
+      state.forceRender = true;
+      showToast(t('toastScanpathCleared'));
+    });
+  }
+  if (el.chkShowAoi) {
+    el.chkShowAoi.addEventListener('change', () => {
+      saveSettings({ showAoi: Boolean(el.chkShowAoi.checked) });
+      state.forceRender = true;
+    });
+  }
+  if (el.btnResetAoiStats) {
+    el.btnResetAoiStats.addEventListener('click', () => {
+      aoiManager.resetStats();
+      renderAoiStatsUI();
+      state.forceRender = true;
+      showToast(t('toastAoiStatsReset'));
+    });
+  }
+  if (el.btnClearAoi) {
+    el.btnClearAoi.addEventListener('click', () => {
+      if (aoiManager.clear()) {
+        renderAoiStatsUI();
+        state.forceRender = true;
+        showToast(t('toastAoiCleared'));
+      }
+    });
+  }
+
+  const toggleDwell = async (explicit = null) => {
+    if (explicit === false) {
+      dwellCursor.disable();
+      showToast(t('toastDwellOff'));
+      return;
+    }
+    if (explicit === null && dwellCursor.isEnabled()) {
+      dwellCursor.disable();
+      showToast(t('toastDwellOff'));
+      return;
+    }
+    const ok = await dwellCursor.enable();
+    if (ok) showToast(t('toastDwellOn'));
+  };
+  if (el.chkDwellCursor) el.chkDwellCursor.addEventListener('change', () => toggleDwell(el.chkDwellCursor.checked));
+  if (el.btnDwellQuick) el.btnDwellQuick.addEventListener('click', () => toggleDwell(null));
+  if (el.dwellMsRange) {
+    el.dwellMsRange.addEventListener('input', () => {
+      const ms = Number(el.dwellMsRange.value) || 1000;
+      dwellCursor.setDwellMs(ms);
+      if (el.dwellMsReadout) el.dwellMsReadout.textContent = `${(ms / 1000).toFixed(1)}s`;
+      saveSettings({ dwellMs: ms });
+    });
+  }
+
+  if (el.btnExportCsv) {
+    el.btnExportCsv.addEventListener('click', () => {
+      const res = csvLogger.exportCsv();
+      if (!res.ok) showToast(t('toastCsvEmpty'));
+      else showToast(t('toastCsvExported', { count: res.count, name: res.filename }));
+    });
+  }
+  if (el.btnClearCsv) {
+    el.btnClearCsv.addEventListener('click', () => {
+      csvLogger.clear();
+      fatigueMonitor.reset();
+      if (el.csvSampleCount) el.csvSampleCount.textContent = '0';
+      showToast(t('toastCsvCleared'));
+    });
+  }
+
   // Capture / camera / export
   el.recSourceSelect.addEventListener('change', () => {
     state.recordSource = VALID_REC_SOURCES.has(el.recSourceSelect.value) ? el.recSourceSelect.value : 'composite';
@@ -1300,6 +1520,7 @@ function bindEvents() {
   el.btnTapTarget.addEventListener('click', () => setTapTarget('target'));
   if (el.btnTapPoint) el.btnTapPoint.addEventListener('click', () => setTapTarget('point'));
   if (el.btnTapLine) el.btnTapLine.addEventListener('click', () => setTapTarget('line'));
+  if (el.btnTapAoi) el.btnTapAoi.addEventListener('click', () => setTapTarget('aoi'));
   if (el.btnAnnotUndo) {
     el.btnAnnotUndo.addEventListener('click', () => {
       if (popAnnotUndo(state)) {
@@ -1357,6 +1578,14 @@ function bindEvents() {
   const endCanvasPointer = (e) => {
     if (!state.isPointerDown) return;
     state.isPointerDown = false;
+    if (state.tapTarget === 'aoi') {
+      const added = aoiManager.commitDraft();
+      if (added) {
+        renderAoiStatsUI();
+        showToast(t('toastAoiAdded', { label: added.label }));
+      }
+      state.forceRender = true;
+    }
     if (state.draggingAnnotPointId !== null) {
       state.draggingAnnotPointId = null;
       persistAnnotations(state.annotations);
@@ -1408,7 +1637,8 @@ function bindEvents() {
   });
   el.btnExportJson.addEventListener('click', () => {
     const annots = serializeAnnotations(state.annotations);
-    const payload = { ...keyframes.toJSON(), annotations: annots };
+    const aoiZones = aoiManager.serialize();
+    const payload = { ...keyframes.toJSON(), annotations: annots, aoiZones };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     triggerDownload(blob, 'gaze-studio-export.json');
     showToast(annots.points.length > 0 || annots.lines.length > 0
@@ -1428,6 +1658,11 @@ function bindEvents() {
         annotCounts = applyAnnotationsObject(state, parsed.annotations);
         persistAnnotations(state.annotations);
         updateAnnotButtons();
+      }
+      if (parsed && typeof parsed === 'object' && parsed.aoiZones) {
+        aoiManager.hydrate(parsed.aoiZones);
+        aoiManager.persist();
+        renderAoiStatsUI();
       }
       el.interpSelect.value = keyframes.interpolation;
       saveSettings({ interpolation: keyframes.interpolation });
@@ -1472,6 +1707,7 @@ function bindEvents() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
+      if (dwellCursor.isEnabled()) { dwellCursor.disable(); showToast(t('toastDwellOff')); return; }
       if (el.iosInstallModal && !el.iosInstallModal.hidden) { el.iosInstallModal.hidden = true; return; }
       if (state.face3dExpanded) { setFace3dExpanded(false); return; }
       if (!el.recPreviewModal.hidden) { closeRecPreviewModal(el); return; }
@@ -1794,6 +2030,7 @@ function renderLoop() {
             pendingLinePointId: state.pendingLinePointId,
           }
         );
+        syncPassiveDwellCursor(tracking);
 
         if (camMode === '3d') {
           face3d.render(
@@ -1937,9 +2174,67 @@ function renderLoop() {
 
         resolveAnnotationsForFrame(state.annotations, tracking?.faceLandmarks468);
 
+        let activeAoiLabel = '';
         if (tracking?.target && (!paused || frameChanged) && Number.isFinite(tracking.target.x) && Number.isFinite(tracking.target.y)) {
           heatmap.addSample(tracking.target.x, tracking.target.y, tracking.isBlink ? 0.25 : 1.0);
+          scanpath.record(now, tracking.target.x, tracking.target.y, Boolean(tracking.isBlink));
+          activeAoiLabel = aoiManager.update(dtSec * 1000, tracking.target.x, tracking.target.y, Boolean(tracking.isBlink));
         }
+
+        // Fatigue / Blink Rate / PERCLOS update + CSV telemetry logger
+        if (tracking && (!paused || frameChanged)) {
+          const fStats = fatigueMonitor.update(now, tracking.ear ?? null, Boolean(tracking.isBlink));
+          const avgFixMs = scanpath.getAvgFixationMs();
+          csvLogger.log(now, {
+            t: curTime,
+            gx: tracking.target?.x ?? null,
+            gy: tracking.target?.y ?? null,
+            dx: Number.isFinite(tracking.dx) ? tracking.dx : null,
+            dy: Number.isFinite(tracking.dy) ? tracking.dy : null,
+            yaw: Number.isFinite(tracking.pose?.yaw) ? tracking.pose.yaw : null,
+            pitch: Number.isFinite(tracking.pose?.pitch) ? tracking.pose.pitch : null,
+            roll: Number.isFinite(tracking.pose?.roll) ? tracking.pose.roll : null,
+            ear: Number.isFinite(tracking.ear) ? tracking.ear : null,
+            blink: Boolean(tracking.isBlink),
+            state: tracking.fixationState || 'IDLE',
+            aoi: activeAoiLabel,
+            bpm: fStats.bpm,
+            perclos: fStats.perclos,
+          });
+
+          if (now - lastAoiDomSyncMs >= 260) {
+            lastAoiDomSyncMs = now;
+            if (el.valBpmTag) el.valBpmTag.textContent = `${fStats.bpm}/m`;
+            if (el.valPerclosTag) el.valPerclosTag.textContent = `P ${Math.round(fStats.perclos)}%`;
+            if (el.valFixTag) el.valFixTag.textContent = avgFixMs > 0 ? `F ${avgFixMs}ms` : 'F —';
+            if (el.valFatigueTag) {
+              if (fStats.status === 'drowsy') {
+                el.valFatigueTag.hidden = false;
+                el.valFatigueTag.className = 'fatigue-pill';
+                el.valFatigueTag.textContent = t('fatigueAlert');
+              } else if (fStats.status === 'warn') {
+                el.valFatigueTag.hidden = false;
+                el.valFatigueTag.className = 'fatigue-pill is-warn';
+                el.valFatigueTag.textContent = t('fatigueWarn');
+              } else {
+                el.valFatigueTag.hidden = true;
+              }
+            }
+            if (el.csvSampleCount) el.csvSampleCount.textContent = String(csvLogger.getCount());
+            if (!el.controlDrawer.hidden && state.activeTab === 'tracking') renderAoiStatsUI();
+          }
+        }
+
+        // Gaze Dwell Cursor: when button-gated auto-click is OFF, keep the crisp reticle
+        // & full vector line passively synced straight to the tracked target on screen.
+        syncPassiveDwellCursor(tracking);
+
+        const aoiStats = aoiManager.getStats();
+        const aoiRenderZones = aoiManager.zones.map((z, idx) => ({
+          ...z,
+          pct: aoiStats[idx]?.pct ?? 0,
+          active: aoiStats[idx]?.active ?? false,
+        }));
 
         const shouldDrawOverlay = !recorder.isRecording || el.chkBurnTelemetry.checked;
         if (shouldDrawOverlay && tracking) {
@@ -1968,6 +2263,13 @@ function renderLoop() {
               showFaceMesh: el.chkShowFaceMesh.checked,
               showHeatmap: Boolean(el.chkShowHeatmap?.checked),
               heatmap,
+              showScanpath: Boolean(el.chkShowScanpath?.checked),
+              scanpathTrail: scanpath.getTrail(now),
+              scanpathFixations: scanpath.getFixations(),
+              scanpathMaxAgeMs: scanpath.maxAgeMs,
+              showAoi: Boolean(el.chkShowAoi?.checked),
+              aoiZones: aoiRenderZones,
+              aoiDraft: aoiManager.draft,
               lineThickness: Number(el.lineThicknessRange.value),
               pointSize: Number(el.pointSizeRange.value),
               overlayOpacity: Number(el.overlayOpacityRange.value),
@@ -2017,6 +2319,7 @@ function renderLoop() {
     }
   } else if (state.forceRender) {
     state.forceRender = false;
+    dwellCursor.hidePassive();
     eyeDetail.render(null, 0, 0, null, '—');
     chart.render(0, 0, null, null, true);
     if (state.models3dOpen) {

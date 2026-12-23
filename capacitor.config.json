@@ -1,0 +1,14 @@
+{
+  "appId": "io.github.holyvibecoding.gazestudio",
+  "appName": "Gaze Overlay Studio",
+  "webDir": "www",
+  "backgroundColor": "#050d14",
+  "android": {
+    "backgroundColor": "#050d14",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

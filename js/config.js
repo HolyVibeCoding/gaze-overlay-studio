@@ -3,7 +3,7 @@
 
 export const APP_VERSION =
   (typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string' && window.__APP_VERSION__) ||
-  '1.4.3';
+  '1.5.3';
 
 export const APP_CONFIG = Object.freeze({
   name: 'Gaze Overlay Studio',
@@ -178,6 +178,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showEyelids: true,
   showIpAxis: true,
   showHeatmap: false,
+  showScanpath: true,
+  showAoi: true,
+  dwellMs: 1000,
   // Per-element colors & styling
   lineThickness: 1.8,
   pointSize: 3.0,
