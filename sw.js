@@ -1,5 +1,5 @@
 // Gaze Overlay Studio Service Worker (PWA + controlled cache updates)
-const SW_VERSION = '1.6.0';
+const SW_VERSION = '1.6.1';
 const CACHE_VERSION = `gaze-studio-v${SW_VERSION}`;
 const RUNTIME_CACHE = `gaze-studio-runtime-v${SW_VERSION}`;
 
@@ -61,7 +61,8 @@ self.addEventListener('install', (event) => {
       );
     })
   );
-  // Wait for explicit SKIP_WAITING from the client banner so active recordings aren't interrupted
+  // Activate immediately so older cached PWAs never get trapped on stale versions
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
