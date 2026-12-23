@@ -1,6 +1,6 @@
 {
   "name": "gaze-overlay-studio",
-  "version": "1.6.1",
+  "version": "1.6.3",
   "private": true,
   "description": "Tactical dual-eye gaze analysis, telemetry dock, and instant capture-to-track studio.",
   "type": "module",

@@ -63,11 +63,12 @@ const SUBTLE_LANDMARK_IDS = [
 
 const DEFAULT_FALLBACK_ANCHOR = { x: 0.5, y: 0.45 };
 
-function createAnalysisCanvas(w, h) {
+function createAnalysisCanvas(w, h, willReadFrequently = false) {
+  const opts = willReadFrequently ? { willReadFrequently: true } : undefined;
   if (typeof OffscreenCanvas !== 'undefined') {
     try {
       const oc = new OffscreenCanvas(w, h);
-      const ctx = oc.getContext('2d', { willReadFrequently: true });
+      const ctx = opts ? oc.getContext('2d', opts) : oc.getContext('2d');
       if (ctx) return { canvas: oc, ctx, isOffscreen: true };
     } catch {
       // fall through to DOM canvas
@@ -76,7 +77,7 @@ function createAnalysisCanvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  return { canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }), isOffscreen: false };
+  return { canvas: c, ctx: opts ? c.getContext('2d', opts) : c.getContext('2d'), isOffscreen: false };
 }
 
 /**
@@ -262,12 +263,16 @@ export class AutoGazeTracker {
     this.lastError = '';
     this.activeEngine = 'none'; // 'none' | 'mediapipe' | 'optical-flow'
 
-    // Single reused analysis canvas (OffscreenCanvas when supported) + reused grayscale buffer
-    const analysis = createAnalysisCanvas(320, 180);
+    // GPU-accelerated canvas (NO willReadFrequently!) for fast MediaPipe WebGL detectForVideo
+    const analysis = createAnalysisCanvas(256, 144, false);
     this.analysisCanvas = analysis.canvas;
     this.analysisCtx = analysis.ctx;
     this.isOffscreen = analysis.isOffscreen;
-    this.grayBuf = new Uint8Array(320 * 180);
+    // Separate lazy CPU readback canvas used ONLY for offline Optical-Flow getImageData fallback
+    this.cpuCanvas = null;
+    this.cpuCtx = null;
+    this.grayBuf = new Uint8Array(256 * 144);
+    this.sharedExternal = false;
 
     this.opticalFlow = new OpticalFlowEyeTracker(initialAnchor);
     this.isDetecting = false;
@@ -527,6 +532,15 @@ export class AutoGazeTracker {
     this.opticalFlow.reset();
   }
 
+  attachSharedLandmarker(landmarker, delegateUsed = 'GPU (Shared)') {
+    if (!landmarker) return false;
+    this.landmarker = landmarker;
+    this.delegateUsed = delegateUsed;
+    this.mpStatus = 'ready';
+    this.sharedExternal = true;
+    return true;
+  }
+
   async ensureLoaded(onStatus) {
     if (this.mpStatus === 'ready') return true;
     if (this.mpStatus === 'loading') return false;
@@ -724,18 +738,22 @@ export class AutoGazeTracker {
       const dw = Math.max(64, Math.round(sourceWidth * scale));
       const dh = Math.max(64, Math.round(sourceHeight * scale));
 
-      if (this.analysisCanvas.width !== dw || this.analysisCanvas.height !== dh) {
-        this.analysisCanvas.width = dw;
-        this.analysisCanvas.height = dh;
-        this.grayBuf = new Uint8Array(dw * dh);
-      }
-
-      this.analysisCtx.drawImage(sourceEl, 0, 0, dw, dh);
       this.probeCounter++;
-
       const mpNoFaceReady = this.consecutiveNoFace < 10 || this.probeCounter % 12 === 0;
       const mpErrorReady = this.consecutiveErrors === 0 || this.probeCounter % 20 === 0;
       const shouldTryMP = this.mpStatus === 'ready' && this.landmarker && mpNoFaceReady && mpErrorReady;
+
+      const isGpuMp = shouldTryMP && this.delegateUsed.includes('GPU');
+      // Pass video/canvas straight to MediaPipe GPU delegate when possible to skip redundant CPU copies
+      const mpInput = isGpuMp && sourceWidth <= 1280 ? sourceEl : this.analysisCanvas;
+      if (!isGpuMp || mpInput === this.analysisCanvas) {
+        if (this.analysisCanvas.width !== dw || this.analysisCanvas.height !== dh) {
+          this.analysisCanvas.width = dw;
+          this.analysisCanvas.height = dh;
+          this.grayBuf = new Uint8Array(dw * dh);
+        }
+        this.analysisCtx.drawImage(sourceEl, 0, 0, dw, dh);
+      }
 
       if (shouldTryMP) {
         const now = performance.now();
@@ -746,7 +764,7 @@ export class AutoGazeTracker {
           let res;
           _enterQuietMpInfo();
           try {
-            res = this.landmarker.detectForVideo(this.analysisCanvas, ts);
+            res = this.landmarker.detectForVideo(mpInput, ts);
           } finally {
             _exitQuietMpInfo();
           }
@@ -927,8 +945,19 @@ export class AutoGazeTracker {
         }
       }
 
-      // 2. Fallback: zero-reallocation grayscale SAD optical flow + pupil centroid
-      const data = this.analysisCtx.getImageData(0, 0, dw, dh).data;
+      // 2. Fallback: lazy CPU readback canvas for zero-reallocation grayscale SAD optical flow
+      if (!this.cpuCanvas) {
+        const cpu = createAnalysisCanvas(dw, dh, true);
+        this.cpuCanvas = cpu.canvas;
+        this.cpuCtx = cpu.ctx;
+      }
+      if (this.cpuCanvas.width !== dw || this.cpuCanvas.height !== dh) {
+        this.cpuCanvas.width = dw;
+        this.cpuCanvas.height = dh;
+        this.grayBuf = new Uint8Array(dw * dh);
+      }
+      this.cpuCtx.drawImage(sourceEl, 0, 0, dw, dh);
+      const data = this.cpuCtx.getImageData(0, 0, dw, dh).data;
       const g = this.grayBuf;
       for (let i = 0, j = 0; i < g.length; i++, j += 4) {
         g[i] = (data[j] * 77 + data[j + 1] * 150 + data[j + 2] * 29) >> 8;

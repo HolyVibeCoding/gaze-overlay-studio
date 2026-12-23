@@ -121,6 +121,10 @@ const dwellCursor = new GazeDwellCursor({
     state.isCameraRecording && state.cameraFacing === 'user' && state.lastTracking
       ? state.lastTracking
       : null,
+  getSharedLandmarker: () =>
+    tracker.mpStatus === 'ready' && tracker.landmarker
+      ? { landmarker: tracker.landmarker, delegateUsed: tracker.delegateUsed }
+      : null,
   onStateChange: (enabled) => {
     if (el.chkDwellCursor) el.chkDwellCursor.checked = enabled;
     if (el.btnDwellQuick) {
@@ -134,6 +138,8 @@ const dwellCursor = new GazeDwellCursor({
 });
 const debugConsole = new DebugConsole(el.debugConsoleList);
 let lastAoiDomSyncMs = 0;
+let lastModels3dRenderMs = 0;
+let lastDetectLoopTs = 0;
 
 const state = {
   hasMedia: false,
@@ -435,10 +441,6 @@ function applySettingsToUI(settings) {
   setShowHeatmap(Boolean(settings.showHeatmap), false);
   setShowScanpath(settings.showScanpath !== false, false);
   if (el.chkShowAoi) el.chkShowAoi.checked = settings.showAoi !== false;
-  const dwellMs = Number.isFinite(Number(settings.dwellMs)) ? Number(settings.dwellMs) : DEFAULT_SETTINGS.dwellMs;
-  dwellCursor.setDwellMs(dwellMs);
-  if (el.dwellMsRange) el.dwellMsRange.value = String(dwellMs);
-  if (el.dwellMsReadout) el.dwellMsReadout.textContent = `${(dwellMs / 1000).toFixed(1)}s`;
   renderAoiStatsUI();
 
   const lineThickness = Number.isFinite(Number(settings.lineThickness)) ? Number(settings.lineThickness) : DEFAULT_SETTINGS.lineThickness;
@@ -1416,14 +1418,6 @@ function bindEvents() {
   };
   if (el.chkDwellCursor) el.chkDwellCursor.addEventListener('change', () => toggleDwell(el.chkDwellCursor.checked));
   if (el.btnDwellQuick) el.btnDwellQuick.addEventListener('click', () => toggleDwell(null));
-  if (el.dwellMsRange) {
-    el.dwellMsRange.addEventListener('input', () => {
-      const ms = Number(el.dwellMsRange.value) || 1000;
-      dwellCursor.setDwellMs(ms);
-      if (el.dwellMsReadout) el.dwellMsReadout.textContent = `${(ms / 1000).toFixed(1)}s`;
-      saveSettings({ dwellMs: ms });
-    });
-  }
 
   if (el.btnExportCsv) {
     el.btnExportCsv.addEventListener('click', () => {
@@ -1833,14 +1827,18 @@ function bindEvents() {
   });
 }
 
-// Adaptive high-refresh detection loop (targets 60 FPS decoupled from renderLoop)
+// rAF-aligned high-refresh detection loop (targets 60 FPS without setTimeout clamping/drift)
 function scheduleDetectionLoop() {
-  const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
-  const delayMs = Math.max(12, Math.round(state.adaptiveIntervalMs || preset.intervalMs));
-  state.detectTimer = setTimeout(() => {
-    runDetectionStep(preset);
-    scheduleDetectionLoop();
-  }, delayMs);
+  const tick = (nowMs) => {
+    const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
+    const interval = Math.max(12, state.adaptiveIntervalMs || preset.intervalMs);
+    if (nowMs - lastDetectLoopTs >= interval) {
+      lastDetectLoopTs = nowMs;
+      runDetectionStep(preset);
+    }
+    state.detectTimer = requestAnimationFrame(tick);
+  };
+  state.detectTimer = requestAnimationFrame(tick);
 }
 
 function lerpPt(cur, dst, a) {
@@ -2392,25 +2390,29 @@ function renderLoop() {
         chart.render(curTime, dur, tracking?.dx ?? null, tracking?.dy ?? null, !paused && state.perfMode === 'high');
 
         if (state.models3dOpen) {
-          face3d.render(
-            tracking?.pose || { yaw: 0, pitch: 0, roll: 0 },
-            { dx: tracking?.dx || 0, dy: tracking?.dy || 0 },
-            rawFrameCanvas,
-            w,
-            h,
-            tracking,
-            state.annotations,
-            state.rawFrameTime
-          );
-          eye3d.render(
-            { dx: tracking?.dx || 0, dy: tracking?.dy || 0 },
-            tracking?.ear ?? 0.3,
-            Boolean(tracking?.isBlink),
-            rawFrameCanvas,
-            w,
-            h,
-            tracking
-          );
+          const min3dIntervalMs = paused ? 0 : 33;
+          if (now - lastModels3dRenderMs >= min3dIntervalMs) {
+            lastModels3dRenderMs = now;
+            face3d.render(
+              tracking?.pose || { yaw: 0, pitch: 0, roll: 0 },
+              { dx: tracking?.dx || 0, dy: tracking?.dy || 0 },
+              rawFrameCanvas,
+              w,
+              h,
+              tracking,
+              state.annotations,
+              state.rawFrameTime
+            );
+            eye3d.render(
+              { dx: tracking?.dx || 0, dy: tracking?.dy || 0 },
+              tracking?.ear ?? 0.3,
+              Boolean(tracking?.isBlink),
+              rawFrameCanvas,
+              w,
+              h,
+              tracking
+            );
+          }
         }
 
         if (recorder.isRecording && recorder.mode === 'composite') {

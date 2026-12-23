@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.6.1`
+# Gaze Overlay Studio `v1.6.3`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.6.1`)
+## Key Features (`v1.6.3`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -75,6 +75,19 @@ Push to `main` (or run **Actions → Build Android APK → Run workflow** manual
 - Pushing a `v*` git tag also attaches the `.apk` directly to the GitHub Release.
 
 ## Changelog
+
+### `v1.6.3`
+- **Pure Free Gaze Reticle & Pre-Nod Lock Click (`js/dwellCursor.js`, `styles.css`, `index.html`, `js/app.js`, `js/i18n.js`)**:
+  - Removed the vector line/beam (`#gazeDwellRay`), removed all magnetic button snapping and sticky hover outlines, and removed the 1s dwell auto-click timer and UI slider.
+  - Ultra-low-latency direct reticle tracking (`alpha` 0.72–0.96 with `1.4px` sub-pixel jitter guard) for zero trailing lag.
+  - **Pre-Nod Position Lock**: tracks a rolling `200ms` pre-nod anchor; as soon as a downward nod begins (`>= 1.9°`), the reticle locks in place (amber ring) and clicks that exact spot when the nod crosses `4.4°` — never jumping downward off the target!
+
+### `v1.6.2`
+- **Real 5 FPS Tracking Bottleneck Fix (`js/tracker.js`, `js/dwellCursor.js`, `js/app.js`, `js/config.js`)**:
+  - Removed `willReadFrequently: true` from the MediaPipe GPU `analysisCanvas` (which was forcing Chrome/Android software readback stalls on every frame) and moved `getImageData` to a separate lazy CPU canvas used only by offline Optical Flow fallback.
+  - Added GPU direct fast-path passing video/canvas straight into `detectForVideo()` when `delegateUsed` includes `GPU` (skipping redundant frame copies).
+  - Shared the single loaded MediaPipe `FaceLandmarker` instance between the main tracker and `GazeDwellCursor` (`attachSharedLandmarker`) so two WebGL models never fight on the main thread.
+  - Replaced `setTimeout` detection scheduling with a `requestAnimationFrame`-aligned loop, throttled 3D side-panel WebGL renders (`face3d` / `eye3d`) to 30 Hz during playback, and tuned `analysisRes` to `160 / 192 / 256`.
 
 ### `v1.6.1`
 - **GitHub Pages Cache-Busting & Auto-Activating Service Worker**:

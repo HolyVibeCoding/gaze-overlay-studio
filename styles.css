@@ -1798,15 +1798,6 @@ body.face3d-fullscreen-open {
   transition: width 120ms linear;
 }
 
-.gaze-dwell-ray {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  z-index: 249;
-  pointer-events: none;
-}
-
 .gaze-dwell-cursor {
   position: fixed;
   top: 0;
@@ -1853,9 +1844,8 @@ body.face3d-fullscreen-open {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.gaze-dwell-hover {
-  outline: 2px solid var(--accent) !important;
-  outline-offset: 2px !important;
+.gaze-dwell-cursor.is-locked .gaze-dwell-ring {
+  stroke: #f59e0b;
 }
 
 #screenShareEl {

@@ -3,7 +3,7 @@
 
 export const APP_VERSION =
   (typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string' && window.__APP_VERSION__) ||
-  '1.6.1';
+  '1.6.3';
 
 export const APP_CONFIG = Object.freeze({
   name: 'Gaze Overlay Studio',
@@ -143,8 +143,8 @@ export function getAccentPreset(id, customHex = '#22d3ee') {
 }
 
 export const PERF_PRESETS = Object.freeze({
-  low: { analysisRes: 192, intervalMs: 33, minIntervalMs: 16, maxIntervalMs: 70, targetBudgetMs: 26, labelKey: 'perfShortLow' },
-  balanced: { analysisRes: 224, intervalMs: 16, minIntervalMs: 16, maxIntervalMs: 42, targetBudgetMs: 22, labelKey: 'perfShortBalanced' },
+  low: { analysisRes: 160, intervalMs: 33, minIntervalMs: 16, maxIntervalMs: 66, targetBudgetMs: 26, labelKey: 'perfShortLow' },
+  balanced: { analysisRes: 192, intervalMs: 16, minIntervalMs: 16, maxIntervalMs: 40, targetBudgetMs: 22, labelKey: 'perfShortBalanced' },
   high: { analysisRes: 256, intervalMs: 16, minIntervalMs: 16, maxIntervalMs: 33, targetBudgetMs: 18, labelKey: 'perfShortHigh' },
 });
 
