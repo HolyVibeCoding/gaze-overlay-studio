@@ -1,5 +1,5 @@
 // Gaze Overlay Studio Service Worker (PWA + controlled cache updates)
-const SW_VERSION = '1.5.3';
+const SW_VERSION = '1.6.0';
 const CACHE_VERSION = `gaze-studio-v${SW_VERSION}`;
 const RUNTIME_CACHE = `gaze-studio-runtime-v${SW_VERSION}`;
 
@@ -8,7 +8,6 @@ const APP_SHELL_URLS = [
   './index.html',
   './styles.css',
   './manifest.json',
-  './version.json',
   './icons/icon.svg',
   './icons/apple-touch-icon.png',
   './icons/pwa-192x192.png',
@@ -95,8 +94,13 @@ self.addEventListener('message', (event) => {
       caches
         .keys()
         .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {})
         .then(() => {
-          event.ports?.[0]?.postMessage({ cleared: true });
+          try {
+            event.ports?.[0]?.postMessage({ cleared: true });
+          } catch {
+            // ignore closed MessagePort
+          }
         })
     );
   }
@@ -141,8 +145,8 @@ self.addEventListener('fetch', (event) => {
 
   if (!isSameOrigin) return;
 
-  // Never serve stale sw.js
-  if (url.pathname.endsWith('/sw.js')) return;
+  // Never serve stale sw.js or version.json from Service Worker cache
+  if (url.pathname.endsWith('/sw.js') || url.pathname.endsWith('/version.json')) return;
 
   // Static icons: cache-first with background refresh
   if (url.pathname.includes('/icons/')) {
@@ -163,11 +167,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // HTML, JS, CSS, manifest: network-first with cache fallback so updates apply reliably
+  // HTML, JS, CSS, manifest: network-first with no-store bypass on navigation so updates apply reliably
   const indexUrl = new URL('./index.html', self.registration.scope).href;
   const cacheKey = req.mode === 'navigate' ? indexUrl : url.pathname;
+  const netPromise = req.mode === 'navigate'
+    ? fetch(url.href, { cache: 'no-store' })
+    : fetch(req);
   event.respondWith(
-    fetch(req)
+    netPromise
       .then((res) => {
         if (isCacheableResponse(res)) {
           const copy = res.clone();

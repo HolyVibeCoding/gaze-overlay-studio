@@ -1,15 +1,19 @@
-// Gaze Reticle + Full-Reach Vector Line + Optional Button-Gated Dwell Auto-Click (v1.5.2).
-// - Reticle & full vector line are ALWAYS active whenever gaze data is visible
-//   (passive on video/demo/camera with zero unwanted clicking or camera popups).
-// - Hands-free auto-click (live front camera + magnetic snap + dwell ring click)
-//   activates ONLY when the user clicks the Gaze button (and exits cleanly on Esc).
+// Gaze Reticle + Full-Reach Vector Line + Free Live Gaze Cursor with Head-Nod Click (v1.6.0).
+// - Reticle & full vector line are ALWAYS visible during tracking (passive mode, zero unwanted clicks).
+// - Live front-camera Gaze Cursor activates ONLY when clicking the Gaze button (exits cleanly on Esc):
+//   * Free movement across the full screen (no magnetic snapping to buttons).
+//   * Corrected pitch sign (-pitch matches tracker.js estimateHeadPose where down = negative),
+//     so looking down travels smoothly all the way to the bottom edge of the screen.
+//   * Reuses main camera tracking when already live (avoids dual MediaPipe 5 FPS slowdown).
+//   * Downward head-nod gesture clicks the exact element beneath the crosshair.
 
 import { AutoGazeTracker } from './tracker.js';
 
-const INTERACTIVE_SELECTOR = [
+const CLICKABLE_SELECTOR = [
   'button:not([disabled])',
   'a[href]',
   'select:not([disabled])',
+  'input:not([disabled])',
   'label.file-btn',
   'label.ctrl-switch',
   '[role="tab"]',
@@ -17,25 +21,30 @@ const INTERACTIVE_SELECTOR = [
 ].join(',');
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 20;
+const NOD_DROP_THRESHOLD_DEG = 5.2;
+const NOD_RESET_THRESHOLD_DEG = 2.6;
 
 export class GazeDwellCursor {
   constructor({
     onStateChange = () => {},
     onError = () => {},
+    onNodClick = () => {},
     getExternalVideo = () => null,
+    getExternalTracking = () => null,
     mirrorX = true,
   } = {}) {
     this.onStateChange = onStateChange;
     this.onError = onError;
+    this.onNodClick = onNodClick;
     this.getExternalVideo = getExternalVideo;
+    this.getExternalTracking = getExternalTracking;
     this.mirrorX = mirrorX;
 
-    this.enabled = false; // true ONLY when button-gated auto-click is active
+    this.enabled = false;
     this.starting = false;
     this.passiveVisible = false;
     this.dwellMs = 1000;
-    this.cooldownMs = 800;
-    this.snapRadius = 58;
+    this.cooldownMs = 650;
 
     this.originX = window.innerWidth * 0.5;
     this.originY = window.innerHeight * 0.5;
@@ -45,11 +54,16 @@ export class GazeDwellCursor {
     this.targetY = this.y;
 
     this.hoverEl = null;
-    this.hoverStartMs = 0;
     this.cooldownUntilMs = 0;
     this.flashUntilMs = 0;
+    this.nodLabelUntilMs = 0;
 
-    // Independent live front-camera tracking state (auto-click mode only)
+    // Head-nod gesture state (pitch decreases when nodding down in tracker.js estimateHeadPose)
+    this.baselinePitch = null;
+    this.nodArmed = true;
+    this.nodProgress = 0;
+
+    // Independent live front-camera tracking state (used only when main front camera isn't active)
     this.stream = null;
     this.ownsStream = false;
     this.videoEl = null;
@@ -151,9 +165,9 @@ export class GazeDwellCursor {
     this.rayOriginDot.setAttribute('cy', oy.toFixed(1));
   }
 
-  // Always-on passive reticle + line following active video/demo/camera tracking (no auto-click!)
+  // Always-on passive reticle + full vector line following active video/demo/camera tracking
   updatePassive(eyePt, targetPt, show = true) {
-    if (this.enabled) return; // live front-camera auto-click owns the reticle when toggled ON
+    if (this.enabled) return;
     if (!show || !targetPt || !Number.isFinite(targetPt.x) || !Number.isFinite(targetPt.y)) {
       this.passiveVisible = false;
       this.el.hidden = true;
@@ -202,6 +216,9 @@ export class GazeDwellCursor {
     this.enabled = true;
     this.statusText = 'CAM…';
     this.lastTracking = null;
+    this.baselinePitch = null;
+    this.nodArmed = true;
+    this.nodProgress = 0;
     this.originX = window.innerWidth * 0.5;
     this.originY = window.innerHeight * 0.5;
     this.x = this.originX;
@@ -222,29 +239,33 @@ export class GazeDwellCursor {
       if (extVideo && extVideo.readyState >= 2) {
         this.ownsStream = false;
         this.stream = null;
-      } else {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('CAMERA_UNAVAILABLE');
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: 'user',
-            width: { ideal: 320 },
-            height: { ideal: 240 },
-          },
-          audio: false,
-        });
-        if (!this.enabled) {
-          stream.getTracks().forEach((t) => t.stop());
-          this.starting = false;
-          return false;
-        }
-        const v = this._ensureVideoEl();
-        v.srcObject = stream;
-        await v.play().catch(() => {});
-        this.stream = stream;
-        this.ownsStream = true;
+        this.statusText = '';
+        this.starting = false;
+        return true;
       }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('CAMERA_UNAVAILABLE');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 60, min: 30 },
+        },
+        audio: false,
+      });
+      if (!this.enabled) {
+        stream.getTracks().forEach((t) => t.stop());
+        this.starting = false;
+        return false;
+      }
+      const v = this._ensureVideoEl();
+      v.srcObject = stream;
+      await v.play().catch(() => {});
+      this.stream = stream;
+      this.ownsStream = true;
 
       this.statusText = 'LIVE';
       this.tracker.reset();
@@ -282,6 +303,9 @@ export class GazeDwellCursor {
       this.videoEl.srcObject = null;
     }
     this.lastTracking = null;
+    this.baselinePitch = null;
+    this.nodArmed = true;
+    this.nodProgress = 0;
     this.el.classList.add('is-passive');
     this.el.hidden = true;
     this._updateRay(0, 0, 0, 0, false);
@@ -308,13 +332,17 @@ export class GazeDwellCursor {
       const dtSec = Math.min(0.1, Math.max(0.004, (nowMs - this.lastFrameTs) / 1000));
       this.lastFrameTs = nowMs;
 
-      if (nowMs - this.lastDetectTs >= 36 && !this.tracker.isDetecting) {
+      // Reuse main front-camera tracking whenever active so we never run two competing MediaPipe detectors
+      const extTracking = this.getExternalTracking();
+      if (extTracking) {
+        this.lastTracking = extTracking;
+      } else if (nowMs - this.lastDetectTs >= 14 && !this.tracker.isDetecting) {
         const ext = this.getExternalVideo();
         const source = ext && ext.readyState >= 2 ? ext : this.videoEl;
         if (source && source.readyState >= 2 && source.videoWidth > 0 && source.videoHeight > 0) {
           this.lastDetectTs = nowMs;
           const res = this.tracker.detect(source, source.videoWidth, source.videoHeight, {
-            analysisRes: 224,
+            analysisRes: 192,
           });
           if (res) {
             this.lastTracking = res;
@@ -333,58 +361,23 @@ export class GazeDwellCursor {
       this.hoverEl.classList.remove('gaze-dwell-hover');
       this.hoverEl = null;
     }
-    this.hoverStartMs = 0;
     if (this.ringEl) {
       this.ringEl.style.strokeDashoffset = RING_CIRCUMFERENCE.toFixed(2);
     }
-    if (this.labelEl && !this.statusText) {
+    if (this.labelEl && !this.statusText && performance.now() >= this.nodLabelUntilMs) {
       this.labelEl.hidden = true;
     }
   }
 
-  _findSnappedTarget(px, py) {
+  _findDirectTarget(px, py) {
     const direct = document.elementFromPoint(px, py);
-    const directMatch = direct?.closest?.(INTERACTIVE_SELECTOR);
-    if (directMatch && this._isUsableTarget(directMatch)) {
-      return { el: directMatch, cx: px, cy: py, snapped: false };
-    }
-
-    const candidates = document.querySelectorAll(INTERACTIVE_SELECTOR);
-    let bestEl = null;
-    let bestDist = this.snapRadius;
-    let bestCx = px;
-    let bestCy = py;
-
-    for (let i = 0; i < candidates.length; i++) {
-      const node = candidates[i];
-      if (!this._isUsableTarget(node)) continue;
-      const r = node.getBoundingClientRect();
-      if (r.width < 12 || r.height < 12) continue;
-
-      const clampedX = Math.max(r.left, Math.min(r.right, px));
-      const clampedY = Math.max(r.top, Math.min(r.bottom, py));
-      const d = Math.hypot(px - clampedX, py - clampedY);
-      if (d < bestDist) {
-        bestDist = d;
-        bestEl = node;
-        bestCx = r.left + r.width * 0.5;
-        bestCy = r.top + r.height * 0.5;
-      }
-    }
-
-    if (bestEl) {
-      return { el: bestEl, cx: bestCx, cy: bestCy, snapped: true };
-    }
-    return null;
-  }
-
-  _isUsableTarget(node) {
-    if (!node || node === this.el || this.el.contains(node)) return false;
-    if (node.hidden || node.disabled) return false;
-    if (node.offsetParent === null && getComputedStyle(node).position !== 'fixed') return false;
-    const style = getComputedStyle(node);
-    if (style.visibility === 'hidden' || style.pointerEvents === 'none' || Number(style.opacity) === 0) return false;
-    return true;
+    if (!direct || direct === this.el || this.el.contains(direct)) return null;
+    const match = direct.closest?.(CLICKABLE_SELECTOR);
+    if (!match || match === this.el || this.el.contains(match)) return null;
+    if (match.hidden || match.disabled) return null;
+    const style = getComputedStyle(match);
+    if (style.visibility === 'hidden' || style.pointerEvents === 'none' || Number(style.opacity) === 0) return null;
+    return match;
   }
 
   _updateCursor(nowMs, dtSec) {
@@ -398,29 +391,35 @@ export class GazeDwellCursor {
     let ox = vw * 0.5;
     let oy = vh * 0.5;
 
-    if (tracking && Number.isFinite(tracking.dx) && Number.isFinite(tracking.dy)) {
+    const hasPitch = tracking && Number.isFinite(tracking.pose?.pitch);
+    const pitch = hasPitch ? tracking.pose.pitch : 0;
+    const yaw = tracking && Number.isFinite(tracking.pose?.yaw) ? tracking.pose.yaw : 0;
+
+    if (tracking) {
       const dir = this.mirrorX ? -1 : 1;
-      const yaw = Number.isFinite(tracking.pose?.yaw) ? tracking.pose.yaw : 0;
-      const pitch = Number.isFinite(tracking.pose?.pitch) ? tracking.pose.pitch : 0;
-      nx = 0.5 + dir * (tracking.dx * 2.1 + yaw * 0.014);
-      ny = 0.5 + tracking.dy * 2.4 + pitch * 0.014;
+
+      // Full-reach projection: combine iris offset AND head pose with CORRECT pitch sign
+      // (in tracker.js estimateHeadPose, looking/nodding DOWN produces NEGATIVE pitch).
+      const dyVal = Number.isFinite(tracking.dy) ? tracking.dy : 0;
+      const dxVal = Number.isFinite(tracking.dx) ? tracking.dx : 0;
+
+      nx = 0.5 + dir * (dxVal * 2.5 + yaw * 0.015);
+      ny = 0.5 + dyVal * 3.0 - pitch * 0.018;
+
       if (tracking.eye && Number.isFinite(tracking.eye.x) && Number.isFinite(tracking.eye.y)) {
         ox = (this.mirrorX ? 1 - tracking.eye.x : tracking.eye.x) * vw;
         oy = tracking.eye.y * vh;
       }
     }
 
-    nx = Math.max(0.02, Math.min(0.98, nx));
-    ny = Math.max(0.02, Math.min(0.98, ny));
+    nx = Math.max(0.015, Math.min(0.985, nx));
+    ny = Math.max(0.015, Math.min(0.985, ny));
 
-    const rawPx = nx * vw;
-    const rawPy = ny * vh;
+    // Free eye-following cursor — NO magnetic snapping to buttons!
+    this.targetX = nx * vw;
+    this.targetY = ny * vh;
 
-    const hit = this._findSnappedTarget(rawPx, rawPy);
-    this.targetX = hit?.snapped ? rawPx * 0.30 + hit.cx * 0.70 : rawPx;
-    this.targetY = hit?.snapped ? rawPy * 0.30 + hit.cy * 0.70 : rawPy;
-
-    const alpha = Math.min(1, 1 - Math.exp(-11 * Math.max(0.004, Math.min(0.1, dtSec))));
+    const alpha = Math.min(1, 1 - Math.exp(-22 * Math.max(0.004, Math.min(0.1, dtSec))));
     this.x += (this.targetX - this.x) * alpha;
     this.y += (this.targetY - this.y) * alpha;
     this.originX += (ox - this.originX) * alpha;
@@ -436,42 +435,65 @@ export class GazeDwellCursor {
       return;
     }
 
-    const isBlink = Boolean(tracking?.isBlink);
-    if (!tracking || !hit || isBlink || nowMs < this.cooldownUntilMs) {
-      this._clearHover();
-      return;
-    }
-
-    if (hit.el !== this.hoverEl) {
+    // Subtle visual outline only when directly over a clickable element (still free movement)
+    const directEl = tracking ? this._findDirectTarget(this.x, this.y) : null;
+    if (directEl !== this.hoverEl) {
       if (this.hoverEl) this.hoverEl.classList.remove('gaze-dwell-hover');
-      this.hoverEl = hit.el;
-      this.hoverEl.classList.add('gaze-dwell-hover');
-      this.hoverStartMs = nowMs;
-
-      const labelText = (hit.el.getAttribute('aria-label') || hit.el.textContent || '').trim().slice(0, 22);
-      if (this.labelEl && labelText) {
-        this.labelEl.textContent = labelText;
-        this.labelEl.hidden = false;
-      } else if (this.labelEl) {
-        this.labelEl.hidden = true;
-      }
+      this.hoverEl = directEl;
+      if (this.hoverEl) this.hoverEl.classList.add('gaze-dwell-hover');
     }
 
-    const progress = Math.min(1, Math.max(0, (nowMs - this.hoverStartMs) / this.dwellMs));
+    // Head-nod gesture click: downward nod lowers pitch sharply below slow rolling baseline
+    const isBlink = Boolean(tracking?.isBlink);
+    if (hasPitch && !isBlink) {
+      if (this.baselinePitch === null) {
+        this.baselinePitch = pitch;
+      } else {
+        const drop = this.baselinePitch - pitch;
+        if (drop < NOD_RESET_THRESHOLD_DEG) {
+          this.nodArmed = true;
+          this.baselinePitch += (pitch - this.baselinePitch) * Math.min(1, dtSec * 1.4);
+        }
+        this.nodProgress = Math.max(0, Math.min(1, drop / NOD_DROP_THRESHOLD_DEG));
+
+        if (this.nodArmed && drop >= NOD_DROP_THRESHOLD_DEG && nowMs >= this.cooldownUntilMs) {
+          this.nodArmed = false;
+          this.cooldownUntilMs = nowMs + this.cooldownMs;
+          this.flashUntilMs = nowMs + 260;
+          this.nodLabelUntilMs = nowMs + 420;
+          if (this.labelEl) {
+            this.labelEl.textContent = 'NOD ✓';
+            this.labelEl.hidden = false;
+          }
+          const targetEl = this._findDirectTarget(this.x, this.y);
+          if (targetEl) {
+            try {
+              targetEl.click();
+              this.onNodClick(targetEl);
+            } catch {
+              // ignore detached element errors
+            }
+          }
+        }
+      }
+    } else {
+      this.nodProgress = 0;
+    }
+
     if (this.ringEl) {
-      const offset = RING_CIRCUMFERENCE * (1 - progress);
+      const offset = RING_CIRCUMFERENCE * (1 - this.nodProgress);
       this.ringEl.style.strokeDashoffset = offset.toFixed(2);
     }
 
-    if (progress >= 1) {
-      const clickedEl = this.hoverEl;
-      this.cooldownUntilMs = nowMs + this.cooldownMs;
-      this.flashUntilMs = nowMs + 240;
-      this._clearHover();
-      try {
-        clickedEl.click();
-      } catch {
-        // ignore click dispatch errors on detached elements
+    if (this.labelEl && nowMs >= this.nodLabelUntilMs) {
+      const labelText = this.hoverEl
+        ? (this.hoverEl.getAttribute('aria-label') || this.hoverEl.textContent || '').trim().slice(0, 22)
+        : '';
+      if (labelText) {
+        this.labelEl.textContent = labelText;
+        this.labelEl.hidden = false;
+      } else {
+        this.labelEl.hidden = true;
       }
     }
   }

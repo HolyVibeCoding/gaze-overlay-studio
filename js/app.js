@@ -117,6 +117,10 @@ const dwellCursor = new GazeDwellCursor({
     state.isCameraRecording && state.cameraFacing === 'user' && el.cameraPreview?.readyState >= 2
       ? el.cameraPreview
       : null,
+  getExternalTracking: () =>
+    state.isCameraRecording && state.cameraFacing === 'user' && state.lastTracking
+      ? state.lastTracking
+      : null,
   onStateChange: (enabled) => {
     if (el.chkDwellCursor) el.chkDwellCursor.checked = enabled;
     if (el.btnDwellQuick) {
@@ -164,6 +168,8 @@ const state = {
   calStep: -1,
   calSamples: [],
   isCameraRecording: false,
+  isScreenSharing: false,
+  screenStream: null,
   manualEye: { x: 0.45, y: 0.42 },
   manualTarget: { x: 0.62, y: 0.46 },
   autoTargetOverride: null,
@@ -262,6 +268,7 @@ const applyAccentColor = (id, persist = false, customHex = null) =>
   applyAccentColorUI({ el, state, eyeDetail, chart, face3d, eye3d, id, persist, customHex });
 
 const pwa = createPWAController({
+  appVersion: APP_CONFIG.version,
   onInstallChange: ({ isInstalled }) => {
     state.pwaInstalled = isInstalled;
     const showBtn = !isInstalled;
@@ -300,10 +307,10 @@ function updateAdaptiveDetection(latencyMs, preset) {
   const maxMs = preset.maxIntervalMs ?? Math.round(preset.intervalMs * 2.0);
   const budget = preset.targetBudgetMs ?? 20;
 
-  if (state.avgDetectLatencyMs > budget * 1.18) {
-    state.adaptiveIntervalMs = Math.min(maxMs, state.adaptiveIntervalMs * 1.18 + 2);
-  } else if (state.avgDetectLatencyMs < budget * 0.72) {
-    state.adaptiveIntervalMs = Math.max(minMs, state.adaptiveIntervalMs * 0.90);
+  if (state.avgDetectLatencyMs > budget * 1.28) {
+    state.adaptiveIntervalMs = Math.min(maxMs, state.adaptiveIntervalMs * 1.08 + 1);
+  } else if (state.avgDetectLatencyMs < budget * 0.85) {
+    state.adaptiveIntervalMs = Math.max(minMs, state.adaptiveIntervalMs * 0.85);
   }
   updateAdaptiveReadout();
 }
@@ -1475,18 +1482,29 @@ function bindEvents() {
       if (e.target === el.iosInstallModal) el.iosInstallModal.hidden = true;
     });
   }
-  if (el.btnPwaApplyUpdate) el.btnPwaApplyUpdate.addEventListener('click', () => pwa.applyUpdate());
+  if (el.btnPwaApplyUpdate) {
+    el.btnPwaApplyUpdate.addEventListener('click', () => {
+      el.btnPwaApplyUpdate.disabled = true;
+      pwa.applyUpdate();
+    });
+  }
   if (el.btnPwaDismissUpdate) el.btnPwaDismissUpdate.addEventListener('click', () => { el.pwaUpdateBanner.hidden = true; });
   if (el.btnPwaCheckUpdate) {
     el.btnPwaCheckUpdate.addEventListener('click', async () => {
-      const found = await pwa.checkForUpdates();
-      if (!found) showToast(t('pwaUpToDate'));
+      el.btnPwaCheckUpdate.disabled = true;
+      try {
+        const found = await pwa.checkForUpdates();
+        if (!found) showToast(t('pwaUpToDate'));
+      } finally {
+        el.btnPwaCheckUpdate.disabled = false;
+      }
     });
   }
   if (el.btnPwaClearCache) {
     el.btnPwaClearCache.addEventListener('click', () => {
+      el.btnPwaClearCache.disabled = true;
       showToast(t('pwaCacheCleared'));
-      setTimeout(() => pwa.clearCachesAndReload(), 350);
+      pwa.clearCachesAndReload();
     });
   }
 
@@ -1694,6 +1712,89 @@ function bindEvents() {
   };
   if (el.btnStartRecordCam) el.btnStartRecordCam.addEventListener('click', startCameraRec);
   if (el.btnEmptyRecordCam) el.btnEmptyRecordCam.addEventListener('click', startCameraRec);
+
+  const syncScreenShareUI = () => {
+    const active = state.isScreenSharing;
+    if (el.btnShareScreen) {
+      el.btnShareScreen.classList.toggle('active', active);
+      el.btnShareScreen.setAttribute('aria-pressed', String(active));
+    }
+    if (el.shareScreenLabel) {
+      el.shareScreenLabel.textContent = active ? t('shareScreenStop') : t('shareScreen');
+    }
+    if (el.screenShare) {
+      el.screenShare.hidden = !active;
+    }
+    if (active) {
+      el.emptyState.hidden = true;
+    } else if (!state.hasMedia && !state.isCameraRecording) {
+      el.emptyState.hidden = false;
+    }
+  };
+
+  const stopScreenShare = () => {
+    if (state.screenStream) {
+      try {
+        state.screenStream.getTracks().forEach((tr) => tr.stop());
+      } catch {
+        // ignore stop errors
+      }
+      state.screenStream = null;
+    }
+    if (el.screenShare) {
+      el.screenShare.srcObject = null;
+    }
+    if (state.isScreenSharing) {
+      state.isScreenSharing = false;
+      syncScreenShareUI();
+      showToast(t('toastScreenShareOff'));
+    }
+  };
+
+  const startScreenShare = async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showToast(t('toastScreenShareErr', { err: 'unsupported' }), 4200);
+      return;
+    }
+    try {
+      setStartScreenVisible(false);
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 60 } },
+          audio: true,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 60 } },
+          audio: false,
+        });
+      }
+      if (state.screenStream) stopScreenShare();
+      state.screenStream = stream;
+      state.isScreenSharing = true;
+      if (el.screenShare) {
+        el.screenShare.srcObject = stream;
+        await el.screenShare.play().catch(() => {});
+      }
+      const [vTrack] = stream.getVideoTracks();
+      if (vTrack) {
+        vTrack.onended = () => stopScreenShare();
+      }
+      syncScreenShareUI();
+      showToast(t('toastScreenShareOn'), 3600);
+    } catch (err) {
+      showToast(t('toastScreenShareErr', { err: err?.message || 'cancelled' }), 3600);
+    }
+  };
+
+  const toggleScreenShare = () => {
+    if (state.isScreenSharing) stopScreenShare();
+    else startScreenShare();
+  };
+
+  if (el.btnShareScreen) el.btnShareScreen.addEventListener('click', toggleScreenShare);
+  if (el.btnStartShareScreen) el.btnStartShareScreen.addEventListener('click', startScreenShare);
   el.btnDownloadRecording.addEventListener('click', () => {
     if (state.recordedBlob) {
       triggerDownload(state.recordedBlob, state.recordedFilename);
@@ -1732,10 +1833,10 @@ function bindEvents() {
   });
 }
 
-// Adaptive throttled detection loop (decoupled from 60 FPS renderLoop so main thread never stalls)
+// Adaptive high-refresh detection loop (targets 60 FPS decoupled from renderLoop)
 function scheduleDetectionLoop() {
   const preset = PERF_PRESETS[state.perfMode] || PERF_PRESETS.balanced;
-  const delayMs = Math.max(16, Math.round(state.adaptiveIntervalMs || preset.intervalMs));
+  const delayMs = Math.max(12, Math.round(state.adaptiveIntervalMs || preset.intervalMs));
   state.detectTimer = setTimeout(() => {
     runDetectionStep(preset);
     scheduleDetectionLoop();
@@ -2351,21 +2452,29 @@ function init() {
   updateStatusPill('manual', t('statusIdle'), '—');
   pwa.init();
 
-  // Handle manifest shortcut launches (?mode=camera | demo | studio)
+  // Strip temporary cache-bust query param and handle manifest shortcut launches (?mode=camera | demo | studio)
   try {
     const params = new URLSearchParams(window.location.search);
+    let urlChanged = false;
+    if (params.has('_bust')) {
+      params.delete('_bust');
+      urlChanged = true;
+    }
     const launchMode = params.get('mode');
     if (launchMode === 'camera' || launchMode === 'demo' || launchMode === 'studio') {
       setStartScreenVisible(false);
       params.delete('mode');
-      const cleanQuery = params.toString();
-      const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', cleanUrl);
+      urlChanged = true;
       if (launchMode === 'demo') {
         loadDemoClip();
       } else if (launchMode === 'camera') {
         startCameraRec();
       }
+    }
+    if (urlChanged) {
+      const cleanQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
     }
   } catch {
     // ignore URL parsing errors in restricted environments

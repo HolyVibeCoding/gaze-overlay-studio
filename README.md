@@ -1,4 +1,4 @@
-# Gaze Overlay Studio `v1.5.3`
+# Gaze Overlay Studio `v1.6.0`
 
 A tactical, minimalist, zero-build web application for dual-eye gaze analysis, live telemetry visualization, **real 468-vertex Three.js WebGL 3D Face & Eye Models**, interactive **landmark-anchored point & line annotations**, **Gaze Heatmap**, **PNG Snapshot & 3D `.obj` mesh export**, live **Debug Console**, **PWA offline support**, and cross-platform **in-browser video recording (Chrome/Android & Safari/iOS)**. Designed from pure static ES modules with a lightweight Node.js/Express server (`server.js`) that provides unified version/cache-busting and SPA/PWA headers.
 
@@ -7,7 +7,7 @@ Website: [Click](https://holyvibecoding.github.io/gaze-overlay-studio/)
 
 > **Disclaimer:** Gaze Overlay Studio produces **simulated or heuristic overlays** for editing, breakdown, and situational review. It is **not** a calibrated eye-tracker or forensic instrument.
 
-## Key Features (`v1.5.3`)
+## Key Features (`v1.6.0`)
 
 - **Modular Zero-Build ES Architecture**
   - Clean separation of responsibilities in `js/`: `app.js` (orchestrator & render loop), `ui.js` (DOM bindings, drawers, tabs, toasts, i18n updates), `annotations.js` (landmark anchoring, 3D raycast measurements, undo/redo, JSON serialization), `recording.js` (camera/canvas recording, PNG Snapshot, 3D `.obj` export), `storage.js` (`localStorage` persistence & migrations), `models3d.js`, `tracker.js`, `overlay.js`, `telemetry.js`, `exporter.js`, `debugConsole.js`, `pwa.js`, `config.js`, and `i18n.js`.
@@ -75,6 +75,21 @@ Push to `main` (or run **Actions → Build Android APK → Run workflow** manual
 - Pushing a `v*` git tag also attaches the `.apk` directly to the GitHub Release.
 
 ## Changelog
+
+### `v1.6.0`
+- **Major Feature Release — 60 FPS Tracking, Free Gaze Cursor with Head-Nod Click & Full-Screen Broadcast**:
+  - **60 FPS Tracking (`js/config.js`, `js/app.js`, `js/dwellCursor.js`)**: eliminated duplicate MediaPipe detector contention when the front camera is active (`getExternalTracking`), lowered analysis resolutions and tightened loop cadence to `12–16ms` (~60 Hz target), and softened adaptive spike throttling.
+  - **Full Downward Reach & Free Cursor (`js/dwellCursor.js`)**: fixed inverted pitch sign (`-pitch * 0.018` matching `tracker.js` where downward pitch is negative) and removed magnetic button snapping so the reticle moves freely all the way down to the bottom edge of the screen.
+  - **Head-Nod Click Gesture**: nodding your head downward (`pitch` drop `>= 5.2°` below rolling baseline) triggers a click on the exact element beneath the crosshair (ring shows live nod progress, `NOD ✓` flash, `650ms` cooldown, `Esc` exits cleanly).
+  - **Full-Screen Broadcast (`getDisplayMedia`)**: added **Screen / Весь екран** buttons on the Start Screen and topbar (`btnShareScreen`, `btnStartShareScreen`, `#screenShareEl`) to stream your entire screen live inside the studio with the gaze reticle working on top.
+
+### `v1.5.4`
+- **Reliable Clear Cache & Apply Update Fix (`js/pwa.js`, `sw.js`, `js/app.js`)**:
+  - **Clear Cache & Reload**: now messages every active/waiting/controller Service Worker with `CLEAR_CACHE` (timeout-guarded), deletes all `caches` entries directly, unregisters **all** Service Worker registrations (`getRegistrations()`), and reloads with a fresh cache-busting `?_bust=` navigation (`location.replace`).
+  - **Apply Update**: no longer hangs if `SKIP_WAITING` / `controllerchange` fails or if `waitingWorker` is redundant — adds a `1200ms` safety fallback that wipes stale caches/workers and performs a fresh reload.
+  - **Check Updates & GitHub Pages**: now compares live `./version.json?_=` against `APP_CONFIG.version` even without `window.__APP_VERSION__` or when `swReg` is not yet registered, and surfaces the update banner whenever the server is ahead.
+  - **Service Worker (`sw.js`)**: removed `./version.json` from precache, bypassed SW cache for `/version.json`, and fetches navigations with `{ cache: 'no-store' }`.
+  - **UI polish (`js/app.js`)**: disables update/clear-cache buttons while running to prevent double clicks and strips temporary `?_bust=` from the URL on boot.
 
 ### `v1.5.3`
 - **PWA Home-Screen Icon Fallbacks & Faster Update Detection**:

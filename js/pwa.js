@@ -1,8 +1,9 @@
-// PWA controller: Service Worker registration, controlled cache updates,
-// beforeinstallprompt install button flow, iOS Safari guidance, and offline state.
+// PWA controller: Service Worker registration, reliable cache clearing,
+// forced update activation with fallback, beforeinstallprompt flow, and offline state.
 
 export function createPWAController(callbacks = {}) {
   const {
+    appVersion = '',
     onInstallChange = () => {},
     onUpdateReady = () => {},
     onOnlineChange = () => {},
@@ -13,6 +14,8 @@ export function createPWAController(callbacks = {}) {
   let swReg = null;
   let waitingWorker = null;
   let reloading = false;
+  let applyingUpdate = false;
+  let clearingCache = false;
   let isInstalled = false;
   let cacheVersion = '—';
 
@@ -39,6 +42,114 @@ export function createPWAController(callbacks = {}) {
     });
   };
 
+  const getRunningVersion = () => {
+    if (typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string' && window.__APP_VERSION__.trim()) {
+      return window.__APP_VERSION__.trim();
+    }
+    return String(appVersion || '').trim();
+  };
+
+  const buildFreshUrl = () => {
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('_bust', String(Date.now()));
+      return u.toString();
+    } catch {
+      const base = String(window.location.href || './').split('#')[0];
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}_bust=${Date.now()}`;
+    }
+  };
+
+  const forceFreshReload = () => {
+    if (reloading) return;
+    reloading = true;
+    try {
+      window.location.replace(buildFreshUrl());
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  const sendMessageWithTimeout = (worker, msg, timeoutMs = 600) =>
+    new Promise((resolve) => {
+      if (!worker) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), timeoutMs);
+      try {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => done(true);
+        worker.postMessage(msg, [ch.port2]);
+      } catch {
+        try {
+          worker.postMessage(msg);
+        } catch {
+          // ignore
+        }
+        done(false);
+      }
+    });
+
+  const wipeAllCachesAndWorkers = async () => {
+    const tasks = [];
+
+    if ('serviceWorker' in navigator) {
+      const workers = new Set();
+      if (navigator.serviceWorker.controller) workers.add(navigator.serviceWorker.controller);
+      if (swReg?.active) workers.add(swReg.active);
+      if (swReg?.waiting) workers.add(swReg.waiting);
+      if (waitingWorker) workers.add(waitingWorker);
+
+      let regs = [];
+      try {
+        regs = await navigator.serviceWorker.getRegistrations();
+      } catch {
+        regs = swReg ? [swReg] : [];
+      }
+      for (const r of regs) {
+        if (r?.active) workers.add(r.active);
+        if (r?.waiting) workers.add(r.waiting);
+      }
+
+      for (const w of workers) {
+        tasks.push(sendMessageWithTimeout(w, { type: 'CLEAR_CACHE' }, 500));
+      }
+
+      await Promise.allSettled(tasks);
+
+      // Unregister every SW registration matching this origin/scope
+      await Promise.allSettled(
+        regs.map((r) => (r && typeof r.unregister === 'function' ? r.unregister() : Promise.resolve(false)))
+      );
+      if (swReg && !regs.includes(swReg)) {
+        await swReg.unregister().catch(() => {});
+      }
+    }
+
+    if ('caches' in window) {
+      try {
+        const keys = await caches.keys();
+        await Promise.allSettled(keys.map((k) => caches.delete(k)));
+      } catch {
+        // ignore cache API errors in restricted contexts
+      }
+    }
+
+    swReg = null;
+    waitingWorker = null;
+    cacheVersion = '—';
+    onCacheVersion(cacheVersion);
+  };
+
   const queryVersion = (worker) => {
     if (!worker) return;
     try {
@@ -57,23 +168,38 @@ export function createPWAController(callbacks = {}) {
 
   const checkServerVersion = async () => {
     try {
-      const res = await fetch('./version.json', { cache: 'no-store' });
-      if (!res.ok) return;
+      const res = await fetch(`./version.json?_=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return false;
       const data = await res.json();
       const serverVer = String(data?.version || '').trim();
-      const runningVer = typeof window !== 'undefined' && typeof window.__APP_VERSION__ === 'string'
-        ? window.__APP_VERSION__
-        : '';
-      if (serverVer && runningVer && serverVer !== runningVer && swReg) {
-        await swReg.update().catch(() => {});
-        if (swReg.waiting) {
-          waitingWorker = swReg.waiting;
-          onUpdateReady(true);
+      const runningVer = getRunningVersion();
+      if (serverVer && runningVer && serverVer !== runningVer) {
+        onUpdateReady(true);
+        if (swReg) {
+          await swReg.update().catch(() => {});
+          if (swReg.waiting) waitingWorker = swReg.waiting;
         }
+        return true;
       }
     } catch {
       // ignore offline / restricted host fetch errors
     }
+    return false;
+  };
+
+  const ensureRegistration = async () => {
+    if (swReg) return swReg;
+    if (!('serviceWorker' in navigator)) return null;
+    try {
+      const existing = await navigator.serviceWorker.getRegistration('./');
+      if (existing) {
+        swReg = existing;
+        return swReg;
+      }
+    } catch {
+      // ignore lookup error
+    }
+    return null;
   };
 
   const registerServiceWorker = async () => {
@@ -106,9 +232,7 @@ export function createPWAController(callbacks = {}) {
       });
 
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (reloading) return;
-        reloading = true;
-        window.location.reload();
+        forceFreshReload();
       });
 
       // Proactively check for new SW + server version whenever the app launches
@@ -116,6 +240,7 @@ export function createPWAController(callbacks = {}) {
       checkServerVersion();
     } catch {
       // SW registration may fail on restricted origins or non-HTTPS non-localhost hosts
+      checkServerVersion();
     }
   };
 
@@ -133,13 +258,13 @@ export function createPWAController(callbacks = {}) {
 
   window.addEventListener('online', () => {
     onOnlineChange(true);
-    if (swReg) swReg.update().catch(() => {});
+    ensureRegistration().then((reg) => reg?.update().catch(() => {}));
     checkServerVersion();
   });
   window.addEventListener('offline', () => onOnlineChange(false));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && swReg) {
-      swReg.update().catch(() => {});
+    if (document.visibilityState === 'visible') {
+      ensureRegistration().then((reg) => reg?.update().catch(() => {}));
       checkServerVersion();
     }
   });
@@ -174,44 +299,110 @@ export function createPWAController(callbacks = {}) {
     return { outcome: 'unavailable' };
   };
 
+  const waitForWorkerReady = (worker, timeoutMs = 4000) =>
+    new Promise((resolve) => {
+      if (!worker || worker.state === 'installed' || worker.state === 'activated') {
+        resolve(worker?.state || null);
+        return;
+      }
+      let settled = false;
+      const finish = (st) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(st);
+      };
+      const timer = setTimeout(() => finish(worker.state), timeoutMs);
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
+          finish(worker.state);
+        }
+      });
+    });
+
   const checkForUpdates = async () => {
-    if (!swReg) return false;
+    let found = false;
+    const serverAhead = await checkServerVersion();
+    if (serverAhead) found = true;
+
+    const reg = await ensureRegistration();
+    if (!reg) return found;
+
     try {
-      await swReg.update();
-      if (swReg.waiting) {
-        waitingWorker = swReg.waiting;
+      await reg.update();
+      if (reg.installing) {
+        await waitForWorkerReady(reg.installing, 3500);
+      }
+      if (reg.waiting) {
+        waitingWorker = reg.waiting;
         onUpdateReady(true);
         return true;
       }
-      return Boolean(swReg.installing);
     } catch {
-      return false;
+      // fall back to serverAhead result
     }
+    return found;
   };
 
-  const applyUpdate = () => {
-    if (waitingWorker) {
-      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-    } else if (swReg?.waiting) {
-      swReg.waiting.postMessage({ type: 'SKIP_WAITING' });
-    } else {
-      window.location.reload();
+  const applyUpdate = async () => {
+    if (applyingUpdate || reloading) return;
+    applyingUpdate = true;
+
+    try {
+      const reg = await ensureRegistration();
+      const target =
+        (waitingWorker && waitingWorker.state !== 'redundant' ? waitingWorker : null) ||
+        (reg?.waiting && reg.waiting.state !== 'redundant' ? reg.waiting : null);
+
+      if (target) {
+        // Safety fallback: if controllerchange never fires (e.g., stale SW / multi-tab),
+        // wipe caches + unregister stale SWs and perform a cache-busted reload.
+        setTimeout(async () => {
+          if (reloading) return;
+          await wipeAllCachesAndWorkers();
+          forceFreshReload();
+        }, 1200);
+
+        try {
+          target.postMessage({ type: 'SKIP_WAITING' });
+        } catch {
+          await wipeAllCachesAndWorkers();
+          forceFreshReload();
+        }
+        return;
+      }
+
+      if (reg?.installing) {
+        const st = await waitForWorkerReady(reg.installing, 2500);
+        if (st === 'installed' && reg.waiting) {
+          waitingWorker = reg.waiting;
+          setTimeout(async () => {
+            if (reloading) return;
+            await wipeAllCachesAndWorkers();
+            forceFreshReload();
+          }, 1200);
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          return;
+        }
+      }
+
+      // No waiting worker found (or version.json is ahead): force clean cache wipe + fresh reload
+      await wipeAllCachesAndWorkers();
+      forceFreshReload();
+    } catch {
+      forceFreshReload();
     }
   };
 
   const clearCachesAndReload = async () => {
+    if (clearingCache || reloading) return;
+    clearingCache = true;
     try {
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
-      }
-      if (swReg) {
-        await swReg.unregister();
-      }
+      await wipeAllCachesAndWorkers();
     } catch {
-      // continue reload even if cache clear partially fails
+      // proceed to forced fresh reload regardless
     }
-    window.location.reload();
+    forceFreshReload();
   };
 
   const init = () => {
